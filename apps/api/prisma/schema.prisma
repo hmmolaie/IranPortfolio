@@ -1223,6 +1223,12 @@ model CodalStatementSync {
   lastRunMessage    String?
   /// روز تهرانی آخرین اجرای زمان‌بندی‌شده؛ هر روز فقط یک‌بار
   lastAutoDateKey   String?
+  /// جستجوی اطلاعیه‌ها. خالی یعنی پیش‌فرض search.codal.ir
+  searchApiUrl       String @default("https://search.codal.ir/api/search/v2/q")
+  /// ریشهٔ سایت کدال برای پیوند گزارش
+  codalSiteUrl       String @default("https://www.codal.ir")
+  /// فهرست و فایل صورت مالی از این ریشه وقتی جستجوی کدال از سرور وصل نمی‌شود
+  tsetmcCodalBaseUrl String @default("https://cdn.tsetmc.com/api/Codal")
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 }

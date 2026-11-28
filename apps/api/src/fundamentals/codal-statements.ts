@@ -4,10 +4,8 @@
  */
 import { gregorianToJalali, jalaliToJulianDay } from '../market/option-board';
 import { normalizeCodalSymbol } from '../market/codal';
+import { hostMatchesSite, type CodalSource } from '../market/codal-source';
 
-const CODAL_SITE = 'https://www.codal.ir';
-/** صفحهٔ ReportList.aspx فهرست را با جاوااسکریپت از همین نشانی می‌گیرد */
-const CODAL_SEARCH = 'https://search.codal.ir/api/search/v2/q';
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 /** سقف صفحه‌های یک بازه؛ هر صفحهٔ کدال حدود ۲۰ اطلاعیه است */
@@ -125,14 +123,14 @@ function asRecord(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 }
 
-/** فقط نشانی‌های خود codal.ir (از جمله excel.codal.ir) پذیرفته می‌شوند */
-export function codalHostUrl(raw: string): string | null {
+/** فقط نشانی روی همان دامنهٔ سایت تنظیم‌شده (و زیردامنه‌هایش، مثل excel) پذیرفته می‌شود */
+export function codalHostUrl(raw: string, siteUrl: string): string | null {
   const s = raw.trim();
   if (!s) return null;
   try {
-    const url = new URL(s, `${CODAL_SITE}/`);
+    const url = new URL(s, `${siteUrl}/`);
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    if (!/(^|\.)codal\.ir$/i.test(url.hostname)) return null;
+    if (!hostMatchesSite(url.hostname, siteUrl)) return null;
     return url.toString();
   } catch {
     return null;
@@ -165,21 +163,26 @@ function filterParams(fromFa: string, toFa: string, page: number): Array<[string
 }
 
 /** نشانی صفحهٔ کدال برای نمایش به ادمین */
-export function codalStatementListPageUrl(fromFa: string, toFa: string): string {
+export function codalStatementListPageUrl(fromFa: string, toFa: string, siteUrl: string): string {
   const qs = filterParams(fromFa, toFa, 1)
     .map(([k, v]) => (k === 'search' ? k : `${k}=${encodeURIComponent(v)}`))
     .join('&');
-  return `${CODAL_SITE}/ReportList.aspx?${qs}`;
+  return `${siteUrl.replace(/\/+$/, '')}/ReportList.aspx?${qs}`;
 }
 
 export type CodalStatementPage = { letters: CodalStatementLetter[]; pageCount: number; total: number | null };
 
 /** یک صفحه از نتیجهٔ جستجوی صورت‌های مالی در بازهٔ تاریخ */
-export async function fetchCodalStatementPage(fromFa: string, toFa: string, page: number): Promise<CodalStatementPage> {
-  const url = new URL(CODAL_SEARCH);
+export async function fetchCodalStatementPage(
+  fromFa: string,
+  toFa: string,
+  page: number,
+  source: CodalSource,
+): Promise<CodalStatementPage> {
+  const url = new URL(source.searchApiUrl);
   for (const [k, v] of filterParams(fromFa, toFa, page)) url.searchParams.set(k, v);
   const res = await fetch(url, {
-    headers: { 'User-Agent': UA, Accept: 'application/json', Referer: `${CODAL_SITE}/` },
+    headers: { 'User-Agent': UA, Accept: 'application/json', Referer: `${source.codalSiteUrl}/` },
     signal: AbortSignal.timeout(30_000),
   });
   if (!res.ok) throw new Error(`کدال پاسخ ${res.status} داد`);
@@ -216,8 +219,8 @@ export async function fetchCodalStatementPage(fromFa: string, toFa: string, page
       publishedAtFa,
       publishedAt: jalaliDateTimeToDate(publishedAtFa),
       publishedKey,
-      excelUrl: hasExcel ? codalHostUrl(String(row.ExcelUrl ?? '')) : null,
-      pageUrl: codalHostUrl(String(row.Url ?? '')),
+      excelUrl: hasExcel ? codalHostUrl(String(row.ExcelUrl ?? ''), source.codalSiteUrl) : null,
+      pageUrl: codalHostUrl(String(row.Url ?? ''), source.codalSiteUrl),
     });
   }
   const pageCount = Math.max(1, Number(json?.Page) || 1);
@@ -226,11 +229,11 @@ export async function fetchCodalStatementPage(fromFa: string, toFa: string, page
 }
 
 /** فایل اکسل کدال (در واقع HTML چندجدولی) */
-export async function downloadCodalExcel(excelUrl: string): Promise<Buffer> {
-  const safe = codalHostUrl(excelUrl);
-  if (!safe) throw new Error('نشانی اکسل بیرون از codal.ir است');
+export async function downloadCodalExcel(excelUrl: string, source: CodalSource): Promise<Buffer> {
+  const safe = codalHostUrl(excelUrl, source.codalSiteUrl);
+  if (!safe) throw new Error('نشانی اکسل بیرون از دامنهٔ سایت کدال است');
   const res = await fetch(safe, {
-    headers: { 'User-Agent': UA, Accept: '*/*', Referer: `${CODAL_SITE}/` },
+    headers: { 'User-Agent': UA, Accept: '*/*', Referer: `${source.codalSiteUrl}/` },
     signal: AbortSignal.timeout(90_000),
   });
   if (!res.ok) throw new Error(`دانلود اکسل پاسخ ${res.status} داد`);
@@ -240,6 +243,119 @@ export async function downloadCodalExcel(excelUrl: string): Promise<Buffer> {
   if (buffer.length > MAX_EXCEL_BYTES) throw new Error('فایل اکسل بیش از ۴۰ مگابایت است');
   if (buffer.length < 200) throw new Error('فایل اکسل خالی است');
   return buffer;
+}
+
+/** چند اطلاعیهٔ اخیر هر نماد از tsetmc خوانده می‌شود تا صورت مالی داخل بازه جا نماند */
+export const TSETMC_STATEMENTS_PER_SYMBOL = 100;
+/** صورت مالی در پاسخ tsetmc */
+const TSETMC_STATEMENT_CONTENT = 10;
+/** عنوان زیرمجموعهٔ نماد مادر، مثل «(شرکت ...)»؛ صورت مالی خود سهم این پرانتز را ندارد */
+const SUBSIDIARY_TITLE = /\(\s*شرکت/;
+
+function gregorianWallToJalali(raw: string): { day: JalaliDate; publishedAtFa: string; publishedAt: Date } | null {
+  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return null;
+  const gy = Number(m[1]);
+  const gm = Number(m[2]);
+  const gd = Number(m[3]);
+  const hh = Number(m[4]);
+  const mm = Number(m[5]);
+  const ss = m[6] ? Number(m[6]) : 0;
+  const day = gregorianToJalali(gy, gm, gd);
+  const publishedAtFa = `${formatJalaliDate(day)} ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  const utc = Date.UTC(gy, gm - 1, gd, hh, mm, ss) - 210 * 60_000;
+  return { day, publishedAtFa, publishedAt: new Date(utc) };
+}
+
+function isStatementFile(buffer: Buffer): boolean {
+  if (buffer.length < 200 || buffer.length > MAX_EXCEL_BYTES) return false;
+  if (buffer.subarray(0, 5).toString('latin1').startsWith('%PDF')) return true;
+  if (buffer.subarray(0, 2).toString('latin1') === 'PK') return true;
+  if (buffer[0] === 0xd0 && buffer[1] === 0xcf) return true;
+  const head = buffer.subarray(0, 800).toString('utf8').toLowerCase();
+  return head.includes('<html') || head.includes('<table');
+}
+
+/**
+ * صورت‌های مالی یک نماد در بازه، از فهرست tsetmc. جستجوی کدال از آی‌پی بیرون ایران وصل نمی‌شود؛
+ * این فهرست می‌شود. زیرمجموعه‌هایی که عنوانشان «(شرکت ...)» دارد کنار می‌روند.
+ */
+export async function fetchTsetmcStatements(
+  insCode: string,
+  source: CodalSource,
+  fromFa: string,
+  toFa: string,
+): Promise<CodalStatementLetter[]> {
+  const from = parseJalaliDate(fromFa);
+  const to = parseJalaliDate(toFa);
+  if (!from || !to) return [];
+  const fromKey = jalaliKey(from);
+  const toKey = jalaliKey(to);
+  const url = `${source.tsetmcCodalBaseUrl}/GetPreparedDataByInsCode/${TSETMC_STATEMENTS_PER_SYMBOL}/${encodeURIComponent(insCode)}`;
+  const res = await fetch(url, {
+    headers: { 'User-Agent': UA, Accept: 'application/json', Referer: 'https://www.tsetmc.com/' },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) throw new Error(`tsetmc پاسخ ${res.status} داد`);
+  const text = (await res.text()).replace(/([:\[,]\s*)(-?\d{16,})(?=\s*[,}\]])/g, '$1"$2"');
+  let json: Record<string, unknown> | null;
+  try {
+    json = asRecord(JSON.parse(text));
+  } catch {
+    throw new Error('پاسخ tsetmc برای کدال JSON نبود');
+  }
+  const rows = Array.isArray(json?.preparedData) ? json.preparedData : null;
+  if (!rows) throw new Error('ساختار پاسخ کدال tsetmc ناشناخته است');
+
+  const letters: CodalStatementLetter[] = [];
+  for (const item of rows) {
+    const row = asRecord(item);
+    if (!row) continue;
+    if (Number(row.contentType) !== TSETMC_STATEMENT_CONTENT) continue;
+    const tracingNo = Number(row.tracingNo);
+    const symbol = String(row.symbol ?? '').replace(/\s+/g, ' ').trim();
+    const titleFa = String(row.title ?? '').replace(/\s+/g, ' ').trim();
+    if (!Number.isInteger(tracingNo) || tracingNo <= 0 || !symbol || !titleFa) continue;
+    if (SUBSIDIARY_TITLE.test(titleFa)) continue;
+    const when = gregorianWallToJalali(String(row.publishDateTime_Gregorian ?? row.sentDateTime_Gregorian ?? ''));
+    if (!when) continue;
+    const dayKey = jalaliKey(when.day);
+    if (dayKey < fromKey || dayKey > toKey) continue;
+    const time = when.publishedAtFa.match(/(\d{2}):(\d{2})/);
+    letters.push({
+      tracingNo,
+      symbol,
+      companyFa: String(row.name ?? '').trim().slice(0, 200),
+      titleFa: titleFa.slice(0, 500),
+      publishedAtFa: when.publishedAtFa,
+      publishedAt: when.publishedAt,
+      publishedKey: dayKey * 10000 + (time ? Number(time[1]) * 100 + Number(time[2]) : 0),
+      excelUrl: null,
+      pageUrl: `${source.codalSiteUrl.replace(/\/+$/, '')}/ReportList.aspx?search&TracingNo=${tracingNo}`,
+    });
+  }
+  return letters;
+}
+
+/** فایل صورت مالی از tsetmc؛ معمولاً PDF پیوست، گاهی جدول HTML */
+export async function downloadTsetmcStatementFile(tracingNo: number, source: CodalSource): Promise<Buffer> {
+  let last = 'فایل صورت مالی در tsetmc پیدا نشد';
+  for (const rowOrder of [1, 0]) {
+    const url = `${source.tsetmcCodalBaseUrl}/GetAttachmentContentFileByTracingNoAndRowOrder/${tracingNo}/${rowOrder}`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': UA, Accept: '*/*', Referer: 'https://www.tsetmc.com/' },
+      signal: AbortSignal.timeout(90_000),
+    });
+    if (!res.ok) {
+      last = `دانلود از tsetmc پاسخ ${res.status} داد`;
+      continue;
+    }
+    const buffer = Buffer.from(await res.arrayBuffer());
+    if (buffer.length > MAX_EXCEL_BYTES) throw new Error('فایل صورت مالی بیش از ۴۰ مگابایت است');
+    if (isStatementFile(buffer)) return buffer;
+    last = 'پاسخ tsetmc فایل صورت مالی نبود';
+  }
+  throw new Error(last);
 }
 
 export function codalSymbolKey(symbol: string): string {

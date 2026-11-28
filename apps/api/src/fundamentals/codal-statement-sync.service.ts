@@ -5,7 +5,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ObservedErrorService } from '../common/observed-error.service';
 import { readRefreshSchedule } from '../content-refresh/refresh-schedule';
 import { tehranDateKey, tehranTimeParts } from '../news/tehran-date';
-import { describeCodalError } from '../market/codal';
+import { codalUnreachable, describeCodalError } from '../market/codal';
+import { parseCodalSourceInput, readCodalSource, type CodalSource } from '../market/codal-source';
 import { FundamentalsService } from './fundamentals.service';
 import {
   CODAL_MAX_PAGES,
@@ -13,7 +14,9 @@ import {
   codalStatementListPageUrl,
   codalSymbolKey,
   downloadCodalExcel,
+  downloadTsetmcStatementFile,
   fetchCodalStatementPage,
+  fetchTsetmcStatements,
   formatJalaliDate,
   jalaliKey,
   jalaliOf,
@@ -59,6 +62,8 @@ export type CodalRunState = {
   status: CodalRunStatus;
   messageFa: string | null;
   pagesRead: number;
+  /** codal: جستجوی مستقیم. tsetmc: جستجو از این سرور وصل نشد */
+  listSource: 'codal' | 'tsetmc';
   items: CodalRunItem[];
 };
 
@@ -114,7 +119,11 @@ export class CodalStatementSyncService implements OnApplicationBootstrap {
 
   /** وضعیت برای صفحهٔ تنظیمات ادمین */
   async status() {
-    const [config, schedule] = await Promise.all([this.getConfig(), readRefreshSchedule(this.prisma)]);
+    const [config, schedule, source] = await Promise.all([
+      this.getConfig(),
+      readRefreshSchedule(this.prisma),
+      readCodalSource(this.prisma),
+    ]);
     return {
       fromDateFa: config.fromDateFa,
       toDateFa: config.toDateFa,
@@ -126,30 +135,54 @@ export class CodalStatementSyncService implements OnApplicationBootstrap {
       lastRunMessage: config.lastRunMessage,
       codalHour: schedule.codalHour,
       codalMinute: schedule.codalMinute,
-      listPageUrl: codalStatementListPageUrl(config.fromDateFa, config.toDateFa),
+      searchApiUrl: source.searchApiUrl,
+      codalSiteUrl: source.codalSiteUrl,
+      tsetmcCodalBaseUrl: source.tsetmcCodalBaseUrl,
+      listPageUrl: codalStatementListPageUrl(config.fromDateFa, config.toDateFa, source.codalSiteUrl),
       running: this.running,
       run: this.current,
     };
   }
 
-  /** بازه‌ای که ادمین وارد کرده؛ اجرای خودکار بعدی هم از همین بازه است */
-  async saveWindow(fromRaw: string, toRaw: string) {
-    const from = parseJalaliDate(fromRaw);
-    const to = parseJalaliDate(toRaw);
+  /** بازه و نشانی‌هایی که ادمین وارد کرده؛ اجرای خودکار بعدی هم از همین‌هاست */
+  async saveWindow(input: {
+    fromDateFa: string;
+    toDateFa: string;
+    searchApiUrl?: string;
+    codalSiteUrl?: string;
+    tsetmcCodalBaseUrl?: string;
+  }) {
+    const from = parseJalaliDate(input.fromDateFa);
+    const to = parseJalaliDate(input.toDateFa);
     if (!from || !to) throw new BadRequestException('تاریخ را به شکل ۱۴۰۵/۰۱/۰۱ وارد کنید');
     if (jalaliKey(to) < jalaliKey(from)) throw new BadRequestException('تاریخ پایان باید بعد از تاریخ شروع باشد');
+    const urls = parseCodalSourceInput(input);
     await this.getConfig();
     await this.prisma.codalStatementSync.update({
       where: { id: CONFIG_ID },
-      data: { fromDateFa: formatJalaliDate(from), toDateFa: formatJalaliDate(to) },
+      data: { fromDateFa: formatJalaliDate(from), toDateFa: formatJalaliDate(to), ...urls },
     });
     return this.status();
   }
 
   /** اجرای دستی با بازهٔ ادمین؛ پاسخ فوری است و پیشرفت از وضعیت خوانده می‌شود */
-  async runManual(fromRaw?: string, toRaw?: string) {
+  async runManual(input?: {
+    fromDateFa?: string;
+    toDateFa?: string;
+    searchApiUrl?: string;
+    codalSiteUrl?: string;
+    tsetmcCodalBaseUrl?: string;
+  }) {
     if (this.running) throw new BadRequestException('همگام‌سازی کدال همین حالا در حال اجراست');
-    if (fromRaw || toRaw) await this.saveWindow(fromRaw ?? '', toRaw ?? '');
+    if (input?.fromDateFa || input?.toDateFa) {
+      await this.saveWindow({
+        fromDateFa: input.fromDateFa ?? '',
+        toDateFa: input.toDateFa ?? '',
+        searchApiUrl: input.searchApiUrl,
+        codalSiteUrl: input.codalSiteUrl,
+        tsetmcCodalBaseUrl: input.tsetmcCodalBaseUrl,
+      });
+    }
     const config = await this.getConfig();
     void this.run('manual', config.fromDateFa, config.toDateFa).catch((e) =>
       this.logger.error(`همگام‌سازی دستی کدال: ${errText(e)}`),
@@ -189,6 +222,7 @@ export class CodalStatementSyncService implements OnApplicationBootstrap {
       status: 'running',
       messageFa: null,
       pagesRead: 0,
+      listSource: 'codal',
       items: [],
     };
     this.current = state;
@@ -221,7 +255,9 @@ export class CodalStatementSyncService implements OnApplicationBootstrap {
         if (state.status === 'running') {
           state.status = 'ok';
           const done = state.items.filter((i) => i.status === 'done').length;
-          state.messageFa = `${letters.length} اطلاعیه در بازه بود؛ ${done} صورت مالی دانلود و آنالیز شد.`;
+          const via =
+            state.listSource === 'tsetmc' ? ' فهرست از نشانی tsetmc خوانده شد، چون جستجوی کدال از این سرور وصل نشد.' : '';
+          state.messageFa = `${letters.length} اطلاعیه در بازه بود؛ ${done} صورت مالی دانلود و آنالیز شد.${via}`;
         }
       }
     } catch (e) {
@@ -241,8 +277,22 @@ export class CodalStatementSyncService implements OnApplicationBootstrap {
     }
   }
 
-  /** همهٔ صفحه‌های فهرست بازه؛ اگر یک صفحه پس از چند تلاش خوانده نشد null و کار متوقف می‌شود */
+  /** همهٔ صفحه‌های فهرست بازه. اگر جستجوی کدال از این سرور وصل نشود، همان بازه از tsetmc خوانده می‌شود. */
   private async crawlList(state: CodalRunState): Promise<CodalStatementLetter[] | null> {
+    const source = await readCodalSource(this.prisma);
+    const searched = await this.crawlSearchPages(state, source);
+    if (searched.letters) return searched.letters;
+    if (!searched.unreachable) return null;
+    this.logger.warn(`جستجوی کدال در دسترس نیست (${searched.error})؛ فهرست صورت‌های مالی از tsetmc خوانده می‌شود`);
+    state.listSource = 'tsetmc';
+    state.pagesRead = 0;
+    return this.crawlTsetmc(state, source, searched.error);
+  }
+
+  private async crawlSearchPages(
+    state: CodalRunState,
+    source: CodalSource,
+  ): Promise<{ letters: CodalStatementLetter[] | null; unreachable: boolean; error: string }> {
     const byTracing = new Map<number, CodalStatementLetter>();
     let pageCount = 1;
     for (let page = 1; page <= Math.min(pageCount, CODAL_MAX_PAGES); page += 1) {
@@ -250,7 +300,7 @@ export class CodalStatementSyncService implements OnApplicationBootstrap {
       let ok = false;
       for (let attempt = 1; attempt <= PAGE_ATTEMPTS; attempt += 1) {
         try {
-          const res = await fetchCodalStatementPage(state.fromDateFa, state.toDateFa, page);
+          const res = await fetchCodalStatementPage(state.fromDateFa, state.toDateFa, page, source);
           for (const l of res.letters) byTracing.set(l.tracingNo, l);
           pageCount = res.pageCount;
           state.pagesRead = page;
@@ -263,18 +313,68 @@ export class CodalStatementSyncService implements OnApplicationBootstrap {
         }
       }
       if (!ok) {
+        if (page === 1 && codalUnreachable(lastError)) {
+          return { letters: null, unreachable: true, error: lastError };
+        }
         state.status = 'stopped_crawl';
         state.messageFa = `خواندن فهرست کدال (صفحهٔ ${page}) پس از ${PAGE_ATTEMPTS} تلاش ناموفق بود؛ کار متوقف شد و نوبت بعد فردا در ساعت تنظیم‌شده است. دلیل: ${lastError}`;
         await this.observed.record({ purpose: OBSERVED_PURPOSE, message: state.messageFa });
-        return null;
+        return { letters: null, unreachable: false, error: lastError };
       }
       if (page < pageCount) await sleep(BETWEEN_REQUESTS_MS);
     }
-    // قدیمی به جدید، تا «آخرین انتشار آنالیزشده» همیشه جلو برود
+    return {
+      letters: [...byTracing.values()].sort((a, b) => a.publishedKey - b.publishedKey || a.tracingNo - b.tracingNo),
+      unreachable: false,
+      error: '',
+    };
+  }
+
+  /** صورت مالی هر سهم فعال از فهرست tsetmc، فقط داخل بازهٔ تاریخ */
+  private async crawlTsetmc(
+    state: CodalRunState,
+    source: CodalSource,
+    searchError: string,
+  ): Promise<CodalStatementLetter[] | null> {
+    const instruments = await this.prisma.instrument.findMany({
+      where: { assetType: AssetType.STOCK, isActive: true, insCode: { not: null } },
+      select: { insCode: true },
+    });
+    const byTracing = new Map<number, CodalStatementLetter>();
+    let consecutiveFails = 0;
+    let lastError = searchError;
+    for (const inst of instruments) {
+      const insCode = inst.insCode;
+      if (!insCode) continue;
+      try {
+        const letters = await fetchTsetmcStatements(insCode, source, state.fromDateFa, state.toDateFa);
+        for (const letter of letters) byTracing.set(letter.tracingNo, letter);
+        consecutiveFails = 0;
+        state.pagesRead += 1;
+      } catch (e) {
+        lastError = describeCodalError(e);
+        consecutiveFails += 1;
+        this.logger.warn(`فهرست tsetmc ${insCode}: ${lastError}`);
+        if (consecutiveFails >= 8) {
+          state.status = 'stopped_crawl';
+          state.messageFa = `جستجوی کدال وصل نشد (${searchError}) و خواندن فهرست از tsetmc هم پس از چند نماد ناموفق ماند. دلیل: ${lastError}`;
+          await this.observed.record({ purpose: OBSERVED_PURPOSE, message: state.messageFa });
+          return null;
+        }
+      }
+      await sleep(250);
+    }
+    if (state.pagesRead === 0 && instruments.length > 0) {
+      state.status = 'stopped_crawl';
+      state.messageFa = `جستجوی کدال وصل نشد (${searchError}) و tsetmc هم فهرستی نداد. دلیل: ${lastError}`;
+      await this.observed.record({ purpose: OBSERVED_PURPOSE, message: state.messageFa });
+      return null;
+    }
     return [...byTracing.values()].sort((a, b) => a.publishedKey - b.publishedKey || a.tracingNo - b.tracingNo);
   }
 
   private async processLetters(state: CodalRunState, letters: CodalStatementLetter[]) {
+    const source = await readCodalSource(this.prisma);
     const instruments = await this.prisma.instrument.findMany({
       where: { assetType: AssetType.STOCK },
       select: { id: true, symbol: true, isActive: true },
@@ -309,18 +409,12 @@ export class CodalStatementSyncService implements OnApplicationBootstrap {
         item.messageFa = recorded;
         continue;
       }
-      if (!letter.excelUrl) {
-        item.status = 'skipped';
-        item.messageFa = 'این اطلاعیه فایل اکسل ندارد';
-        continue;
-      }
-
       item.status = 'downloading';
       let buffer: Buffer | null = null;
       let downloadError = '';
       for (let attempt = 1; attempt <= 2 && !buffer; attempt += 1) {
         try {
-          buffer = await downloadCodalExcel(letter.excelUrl);
+          buffer = await this.downloadStatementFile(letter, source);
         } catch (e) {
           downloadError = describeCodalError(e);
           if (attempt < 2) await sleep(BETWEEN_REQUESTS_MS * 2);
@@ -328,7 +422,7 @@ export class CodalStatementSyncService implements OnApplicationBootstrap {
       }
       if (!buffer) {
         item.status = 'skipped';
-        item.messageFa = `دانلود اکسل ناموفق بود: ${downloadError}`;
+        item.messageFa = `دانلود صورت مالی ناموفق بود: ${downloadError}`;
         downloadFails += 1;
         if (downloadFails >= MAX_CONSECUTIVE_DOWNLOAD_FAILS) {
           state.status = 'stopped_crawl';
@@ -377,6 +471,24 @@ export class CodalStatementSyncService implements OnApplicationBootstrap {
       await sleep(BETWEEN_REQUESTS_MS);
     }
     return lastSuccess;
+  }
+
+  /** اول فایل اکسل روی دامنهٔ کدال؛ اگر آن نشانی از این سرور وصل نشود، فایل از tsetmc */
+  private async downloadStatementFile(letter: CodalStatementLetter, source: CodalSource): Promise<Buffer> {
+    let excelError = '';
+    if (letter.excelUrl) {
+      try {
+        return await downloadCodalExcel(letter.excelUrl, source);
+      } catch (e) {
+        excelError = describeCodalError(e);
+      }
+    }
+    try {
+      return await downloadTsetmcStatementFile(letter.tracingNo, source);
+    } catch (e) {
+      const tsetmcError = describeCodalError(e);
+      throw new Error(excelError ? `${excelError} — tsetmc: ${tsetmcError}` : tsetmcError);
+    }
   }
 
   private async recordLastPublished(s: { day: JalaliDate; publishedAtFa: string; publishedAt: Date | null }) {

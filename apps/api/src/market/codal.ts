@@ -1,8 +1,6 @@
 /** خواندن فهرست اطلاعیه‌های کدال و متن صفحهٔ هر اطلاعیه. بدون دیتابیس و بدون مدل. */
 
-export const CODAL_SITE = 'https://www.codal.ir';
-/** صفحهٔ ReportList.aspx فهرست را با جاوااسکریپت از همین نشانی می‌گیرد */
-const CODAL_SEARCH = 'https://search.codal.ir/api/search/v2/q';
+import { defaultCodalSource, hostMatchesSite, type CodalSource } from './codal-source';
 
 export const CODAL_MAX_NOTICES = 10;
 const BODY_MAX_CHARS = 6000;
@@ -33,12 +31,12 @@ export function normalizeCodalSymbol(raw: string): string {
     .trim();
 }
 
-/** نشانی نسبی کدال را کامل می‌کند؛ هر چیزی بیرون از codal.ir رد می‌شود */
-function codalUrl(path: string): string | null {
+/** نشانی نسبی را با ریشهٔ تنظیم‌شده کامل می‌کند؛ بیرون از همان دامنه رد می‌شود */
+function codalUrl(path: string, siteUrl: string): string | null {
   try {
-    const url = new URL(path, `${CODAL_SITE}/`);
+    const url = new URL(path, `${siteUrl}/`);
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    if (!/(^|\.)codal\.ir$/i.test(url.hostname)) return null;
+    if (!hostMatchesSite(url.hostname, siteUrl)) return null;
     url.protocol = 'https:';
     return url.toString();
   } catch {
@@ -46,8 +44,8 @@ function codalUrl(path: string): string | null {
   }
 }
 
-export function codalReportListUrl(symbol: string): string {
-  return `${CODAL_SITE}/ReportList.aspx?search&Symbol=${encodeURIComponent(symbol)}`;
+export function codalReportListUrl(symbol: string, siteUrl = defaultCodalSource().codalSiteUrl): string {
+  return `${siteUrl.replace(/\/+$/, '')}/ReportList.aspx?search&Symbol=${encodeURIComponent(symbol)}`;
 }
 
 /** fetch در Node دلیل واقعی قطع شبکه را در cause می‌گذارد؛ همان را کنار پیام می‌آورد */
@@ -58,9 +56,16 @@ export function describeCodalError(e: unknown): string {
   return [err?.message || 'خطای نامشخص', cause].filter(Boolean).join(' · ').slice(0, 200);
 }
 
+/** قطع اتصال، نه پاسخ خطای خود کدال. در این حالت فهرست از tsetmc خوانده می‌شود. */
+export function codalUnreachable(message: string): boolean {
+  return /UND_ERR_CONNECT_TIMEOUT|fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|UND_ERR|socket|زمان مجاز/i.test(
+    message,
+  );
+}
+
 /** آخرین اطلاعیه‌های یک نماد، از جدید به قدیم */
-export async function fetchCodalLetters(symbol: string): Promise<CodalLetter[]> {
-  const url = new URL(CODAL_SEARCH);
+export async function fetchCodalLetters(symbol: string, source: CodalSource = defaultCodalSource()): Promise<CodalLetter[]> {
+  const url = new URL(source.searchApiUrl);
   const params: Record<string, string> = {
     Audited: 'true',
     AuditorRef: '-1',
@@ -84,7 +89,7 @@ export async function fetchCodalLetters(symbol: string): Promise<CodalLetter[]> 
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
 
   const res = await fetch(url, {
-    headers: { 'User-Agent': UA, Accept: 'application/json', Referer: `${CODAL_SITE}/` },
+    headers: { 'User-Agent': UA, Accept: 'application/json', Referer: `${source.codalSiteUrl}/` },
     signal: AbortSignal.timeout(25_000),
   });
   if (!res.ok) throw new Error(`کدال پاسخ ${res.status} داد`);
@@ -100,7 +105,7 @@ export async function fetchCodalLetters(symbol: string): Promise<CodalLetter[]> 
     if (normalizeCodalSymbol(String(row.Symbol ?? '')) !== wanted) continue;
     const tracingNo = Number(row.TracingNo);
     const titleFa = String(row.Title ?? '').replace(/\s+/g, ' ').trim();
-    const link = codalUrl(String(row.Url ?? ''));
+    const link = codalUrl(String(row.Url ?? ''), source.codalSiteUrl);
     if (!Number.isInteger(tracingNo) || !titleFa || !link) continue;
     out.push({
       tracingNo,
@@ -140,9 +145,12 @@ function persianDateTime(raw: string): string {
  * همان فهرست اطلاعیه‌ها از نسخهٔ آمادهٔ tsetmc. codal.ir اتصال از آی‌پی بیرون ایران را نمی‌پذیرد،
  * ولی cdn.tsetmc.com در دسترس است؛ این مسیر فقط فهرست و پیوند می‌دهد، نه متن اطلاعیه.
  */
-export async function fetchTsetmcCodalLetters(insCode: string): Promise<CodalLetter[]> {
+export async function fetchTsetmcCodalLetters(
+  insCode: string,
+  source: CodalSource = defaultCodalSource(),
+): Promise<CodalLetter[]> {
   const res = await fetch(
-    `https://cdn.tsetmc.com/api/Codal/GetPreparedDataByInsCode/${CODAL_MAX_NOTICES}/${encodeURIComponent(insCode)}`,
+    `${source.tsetmcCodalBaseUrl}/GetPreparedDataByInsCode/${CODAL_MAX_NOTICES}/${encodeURIComponent(insCode)}`,
     {
       headers: { 'User-Agent': UA, Accept: 'application/json', Referer: 'https://www.tsetmc.com/' },
       signal: AbortSignal.timeout(25_000),
@@ -172,7 +180,7 @@ export async function fetchTsetmcCodalLetters(insCode: string): Promise<CodalLet
       titleFa: titleFa.slice(0, 500),
       letterCode: null,
       publishedAtFa: persianDateTime(String(row.publishDateTime_Gregorian ?? row.sentDateTime_Gregorian ?? '')),
-      url: `${CODAL_SITE}/ReportList.aspx?search&TracingNo=${tracingNo}`,
+      url: `${source.codalSiteUrl.replace(/\/+$/, '')}/ReportList.aspx?search&TracingNo=${tracingNo}`,
       hasHtml: Number(row.hasHtmlReport) === 1 || row.hasHtmlReport === true,
     });
     if (out.length >= CODAL_MAX_NOTICES) break;
@@ -230,10 +238,10 @@ export function extractCodalText(html: string, titleFa: string): string | null {
   return joined.length > BODY_MAX_CHARS ? `${joined.slice(0, BODY_MAX_CHARS)}…` : joined;
 }
 
-export async function fetchCodalLetterText(letter: CodalLetter): Promise<string | null> {
+export async function fetchCodalLetterText(letter: CodalLetter, siteUrl = defaultCodalSource().codalSiteUrl): Promise<string | null> {
   if (!letter.hasHtml) return null;
   const res = await fetch(letter.url, {
-    headers: { 'User-Agent': UA, Accept: 'text/html', Referer: `${CODAL_SITE}/` },
+    headers: { 'User-Agent': UA, Accept: 'text/html', Referer: `${siteUrl}/` },
     signal: AbortSignal.timeout(25_000),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);

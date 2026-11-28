@@ -32,6 +32,9 @@ type SyncStatus = {
   lastRunMessage: string | null;
   codalHour: number;
   codalMinute: number;
+  searchApiUrl: string;
+  codalSiteUrl: string;
+  tsetmcCodalBaseUrl: string;
   listPageUrl: string;
   running: boolean;
   run: {
@@ -43,6 +46,7 @@ type SyncStatus = {
     status: RunStatus;
     messageFa: string | null;
     pagesRead: number;
+    listSource?: 'codal' | 'tsetmc';
     items: RunItem[];
   } | null;
 };
@@ -105,7 +109,13 @@ function statusTone(status: string): string {
 export function CodalSyncPanel() {
   const toast = useToast();
   const [status, setStatus] = useState<SyncStatus | null>(null);
-  const [form, setForm] = useState({ fromDateFa: '', toDateFa: '' });
+  const [form, setForm] = useState({
+    fromDateFa: '',
+    toDateFa: '',
+    searchApiUrl: '',
+    codalSiteUrl: '',
+    tsetmcCodalBaseUrl: '',
+  });
   const [recorded, setRecorded] = useState<Recorded[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -113,7 +123,15 @@ export function CodalSyncPanel() {
   const loadStatus = useCallback(async (resetForm = false) => {
     const s = await api<SyncStatus>('/fundamentals/codal-sync');
     setStatus(s);
-    if (resetForm) setForm({ fromDateFa: s.fromDateFa, toDateFa: s.toDateFa });
+    if (resetForm) {
+      setForm({
+        fromDateFa: s.fromDateFa,
+        toDateFa: s.toDateFa,
+        searchApiUrl: s.searchApiUrl,
+        codalSiteUrl: s.codalSiteUrl,
+        tsetmcCodalBaseUrl: s.tsetmcCodalBaseUrl,
+      });
+    }
     return s;
   }, []);
 
@@ -132,7 +150,13 @@ export function CodalSyncPanel() {
       loadStatus()
         .then((s) => {
           if (!s.running) {
-            setForm({ fromDateFa: s.fromDateFa, toDateFa: s.toDateFa });
+            setForm({
+              fromDateFa: s.fromDateFa,
+              toDateFa: s.toDateFa,
+              searchApiUrl: s.searchApiUrl,
+              codalSiteUrl: s.codalSiteUrl,
+              tsetmcCodalBaseUrl: s.tsetmcCodalBaseUrl,
+            });
             void loadRecorded();
           }
         })
@@ -147,7 +171,7 @@ export function CodalSyncPanel() {
     try {
       await api('/fundamentals/codal-sync', { method: 'PUT', body: JSON.stringify(form) });
       await loadStatus(true);
-      toast.success('بازهٔ تاریخ ذخیره شد.');
+      toast.success('بازه و نشانی‌ها ذخیره شد.');
     } catch (err) {
       toast.error((err as Error).message);
     } finally {
@@ -184,12 +208,12 @@ export function CodalSyncPanel() {
       <form onSubmit={save} className="card grid max-w-3xl gap-4">
         <h2 className="text-lg font-semibold">به‌روزرسانی اطلاعات از کدال</h2>
         <p className="text-sm leading-7 text-navy-800/75">
-          هر روز ساعت {clock || '—'} تهران (از تب «ساعت به‌روزرسانی») صورت‌های مالی منتشرشده در بازهٔ زیر از کدال خوانده
-          می‌شود و فایل اکسل هر اطلاعیه، مثل بارگذاری دستی در صفحهٔ سهم، برای همان نماد آنالیز می‌شود. گزارشی که قبلاً ثبت
-          شده دوباره به هوش مصنوعی فرستاده نمی‌شود. ردیفی که اکسل ندارد یا دانلودش خطا بدهد نادیده گرفته می‌شود. اگر هوش
-          مصنوعی خطا بدهد یا دریافت از کدال چند بار پشت‌سرهم ناموفق باشد، کار متوقف و پیام در «خطاهای مشاهده شده» ثبت
-          می‌شود و نوبت بعد فردا در همان ساعت است. بعد از هر اجرا شروع بازه فردای آخرین انتشار آنالیزشده و پایان آن یک ماه
-          بعد قرار می‌گیرد.
+          هر روز ساعت {clock || '—'} تهران (از تب «ساعت به‌روزرسانی») صورت‌های مالی منتشرشده در بازهٔ زیر خوانده می‌شود و
+          فایل هر اطلاعیه، مثل بارگذاری دستی در صفحهٔ سهم، برای همان نماد آنالیز می‌شود. اگر نشانی جستجوی کدال از سرور وصل
+          نشود، فهرست و فایل از نشانی tsetmc پایین خوانده می‌شود. گزارشی که قبلاً ثبت شده دوباره به هوش مصنوعی فرستاده
+          نمی‌شود. اگر هوش مصنوعی خطا بدهد یا دریافت چند بار پشت‌سرهم ناموفق باشد، کار متوقف و پیام در «خطاهای مشاهده شده»
+          ثبت می‌شود و نوبت بعد فردا در همان ساعت است. بعد از هر اجرا شروع بازه فردای آخرین انتشار آنالیزشده و پایان آن یک
+          ماه بعد قرار می‌گیرد.
         </p>
         <div className="flex flex-wrap gap-4">
           <div>
@@ -219,9 +243,49 @@ export function CodalSyncPanel() {
             />
           </div>
         </div>
+        <div>
+          <label className="label" htmlFor="codal-search-url">
+            نشانی جستجوی کدال
+          </label>
+          <input
+            id="codal-search-url"
+            className="input w-full"
+            dir="ltr"
+            value={form.searchApiUrl}
+            onChange={(e) => setForm({ ...form, searchApiUrl: e.target.value })}
+          />
+        </div>
+        <div>
+          <label className="label" htmlFor="codal-site-url">
+            نشانی سایت کدال
+          </label>
+          <input
+            id="codal-site-url"
+            className="input w-full"
+            dir="ltr"
+            value={form.codalSiteUrl}
+            onChange={(e) => setForm({ ...form, codalSiteUrl: e.target.value })}
+          />
+        </div>
+        <div>
+          <label className="label" htmlFor="codal-tsetmc-url">
+            نشانی کدال در tsetmc
+          </label>
+          <input
+            id="codal-tsetmc-url"
+            className="input w-full"
+            dir="ltr"
+            value={form.tsetmcCodalBaseUrl}
+            onChange={(e) => setForm({ ...form, tsetmcCodalBaseUrl: e.target.value })}
+          />
+          <p className="mt-1 text-xs leading-6 text-navy-800/55">
+            وقتی جستجوی کدال از آی‌پی سرور وصل نشود، فهرست صورت مالی هر سهم و فایلش از این نشانی خوانده می‌شود. صفحهٔ
+            اطلاعیه‌های هر سهم هم از همین دو نشانی استفاده می‌کند.
+          </p>
+        </div>
         <div className="flex flex-wrap gap-3">
           <button type="submit" className="btn-secondary" disabled={busy || running}>
-            ذخیرهٔ بازه
+            ذخیره
           </button>
           <button type="button" className="btn-primary" disabled={busy || running} onClick={() => void runNow()}>
             {running ? 'در حال اجرا…' : 'به‌روزرسانی دستی'}
@@ -276,7 +340,7 @@ export function CodalSyncPanel() {
             <span className="text-xs text-navy-800/55">
               شروع {formatShamsiDateTime(run.startedAt, 'short')}
               {run.finishedAt ? ` · پایان ${formatShamsiDateTime(run.finishedAt, 'short')}` : ''}
-              {` · ${run.pagesRead.toLocaleString('fa-IR')} صفحه از فهرست کدال`}
+              {` · ${run.pagesRead.toLocaleString('fa-IR')} ${run.listSource === 'tsetmc' ? 'نماد از tsetmc' : 'صفحه از فهرست کدال'}`}
             </span>
           </div>
           {run.items.length > 0 && (

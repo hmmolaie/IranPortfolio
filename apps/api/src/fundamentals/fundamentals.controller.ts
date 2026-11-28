@@ -49,6 +49,21 @@ class CodalWindowDto {
   @IsString()
   @MaxLength(20)
   toDateFa!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  searchApiUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  codalSiteUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  tsetmcCodalBaseUrl?: string;
 }
 
 class CodalRunDto {
@@ -61,6 +76,21 @@ class CodalRunDto {
   @IsString()
   @MaxLength(20)
   toDateFa?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  searchApiUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  codalSiteUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  tsetmcCodalBaseUrl?: string;
 }
 
 class RecordedQueryDto {
@@ -91,14 +121,14 @@ export class FundamentalsController {
   @Put('codal-sync')
   @UseGuards(AdminGuard)
   saveCodalWindow(@Body() body: CodalWindowDto) {
-    return this.codalSync.saveWindow(body.fromDateFa, body.toDateFa);
+    return this.codalSync.saveWindow(body);
   }
 
   /** اجرای دستی با بازهٔ واردشده؛ در پس‌زمینه */
   @Post('codal-sync/run')
   @UseGuards(AdminGuard)
   runCodalSync(@Body() body: CodalRunDto) {
-    return this.codalSync.runManual(body.fromDateFa, body.toDateFa);
+    return this.codalSync.runManual(body);
   }
 
   /** صورت‌های مالی ثبت‌شده (بارگذاری دستی و کدال) با نماد، عنوان اطلاعیه، زمان انتشار و زمان ثبت */

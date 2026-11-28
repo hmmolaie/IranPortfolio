@@ -10,6 +10,7 @@ import {
   fetchTsetmcCodalLetters,
   type CodalLetter,
 } from './codal';
+import { readCodalSource, type CodalSource } from './codal-source';
 
 /** نمادهایی که در کدال اطلاعیه دارند */
 const CODAL_ASSET_TYPES = new Set<AssetType>([AssetType.STOCK, AssetType.FUND, AssetType.GOLD_ETF]);
@@ -64,6 +65,7 @@ export class CodalService {
       };
     }
 
+    const source = await readCodalSource(this.prisma);
     const today = tehranDateKey();
     let state = await this.prisma.codalNoticeFetch.findUnique({ where: { symbol } });
     let errorFa: string | null = null;
@@ -106,7 +108,7 @@ export class CodalService {
     return {
       symbol,
       supported: true,
-      sourceUrl: codalReportListUrl(symbol),
+      sourceUrl: codalReportListUrl(symbol, source.codalSiteUrl),
       fetchedAt: state?.fetchedAt ?? null,
       stale: Boolean(state) && state?.dateKey !== today,
       errorFa,
@@ -130,14 +132,15 @@ export class CodalService {
   private async loadLetters(
     symbol: string,
     insCode: string | null,
+    source: CodalSource,
   ): Promise<{ letters: CodalLetter[]; canReadText: boolean }> {
     try {
-      return { letters: await fetchCodalLetters(symbol), canReadText: true };
+      return { letters: await fetchCodalLetters(symbol, source), canReadText: true };
     } catch (e) {
       if (!insCode) throw e;
       const codalReason = describeCodalError(e);
       try {
-        const letters = await fetchTsetmcCodalLetters(insCode);
+        const letters = await fetchTsetmcCodalLetters(insCode, source);
         this.logger.warn(`کدال ${symbol}: ${codalReason}؛ فهرست از tsetmc خوانده شد`);
         return { letters, canReadText: false };
       } catch (e2) {
@@ -147,7 +150,8 @@ export class CodalService {
   }
 
   private async crawl(symbol: string, dateKey: string, insCode: string | null): Promise<void> {
-    const { letters, canReadText } = await this.loadLetters(symbol, insCode);
+    const source = await readCodalSource(this.prisma);
+    const { letters, canReadText } = await this.loadLetters(symbol, insCode, source);
     const fetchedAt = new Date();
 
     // متن اطلاعیه‌ای که قبلاً خوانده شده عوض نمی‌شود؛ دوباره کرال نمی‌شود
@@ -170,7 +174,7 @@ export class CodalService {
       await Promise.all(
         pending.slice(i, i + TEXT_CONCURRENCY).map(async (letter: CodalLetter) => {
           try {
-            bodies.set(letter.tracingNo, await fetchCodalLetterText(letter));
+            bodies.set(letter.tracingNo, await fetchCodalLetterText(letter, source.codalSiteUrl));
           } catch (e) {
             this.logger.warn(
               `متن اطلاعیهٔ کدال ${symbol} ${letter.tracingNo}: ${(e as Error).message.slice(0, 120)}`,

@@ -252,7 +252,9 @@ export class FundamentalsService implements OnApplicationBootstrap {
     const row = await this.saveStatementFile({
       instrument: { id: input.instrumentId, symbol: input.symbol },
       uploadedById: null,
-      fileName: `codal-${input.tracingNo}.xls`,
+      fileName: input.buffer.subarray(0, 5).toString('latin1').startsWith('%PDF')
+        ? `codal-${input.tracingNo}.pdf`
+        : `codal-${input.tracingNo}.xls`,
       buffer: input.buffer,
       source: 'codal',
       tracingNo: input.tracingNo,
