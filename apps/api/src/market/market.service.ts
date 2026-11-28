@@ -1,6 +1,11 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { AssetType, Prisma, UserRole } from '@prisma/client';
+import {
+  emptyQuoteFundamentals,
+  loadLatestQuoteFundamentals,
+  type QuoteFundamentals,
+} from '../fundamentals/fundamental-views';
 import { PrismaService } from '../prisma/prisma.service';
 import { LlmService } from '../llm/llm.service';
 import { AiQuotaExceededException, AiUsageService } from '../ai-usage/ai-usage.service';
@@ -144,6 +149,85 @@ function listedOptionSql(): Prisma.Sql {
       )
     )
   `;
+}
+
+const QUOTE_SORTS = new Set([
+  'symbol',
+  'name',
+  'close',
+  'eps',
+  'pe',
+  'fpe',
+  'pb',
+  'roe',
+  'profitGrowth',
+  'netMargin',
+  'currentRatio',
+  'debtToEquity',
+]);
+
+type QuoteSort = 
+  | 'symbol'
+  | 'name'
+  | 'close'
+  | 'eps'
+  | 'pe'
+  | 'fpe'
+  | 'pb'
+  | 'roe'
+  | 'profitGrowth'
+  | 'netMargin'
+  | 'currentRatio'
+  | 'debtToEquity';
+
+type QuoteFilters = Partial<Record<QuoteSort, string>>;
+
+const FUND_KEYS = ['fpe', 'pb', 'roe', 'profitGrowth', 'netMargin', 'currentRatio', 'debtToEquity'] as const;
+
+function parseQuoteFilters(raw?: string): QuoteFilters {
+  if (!raw || raw.length > 800) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const out: QuoteFilters = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!QUOTE_SORTS.has(key) || typeof value !== 'string') continue;
+    const text = value.trim().slice(0, 40);
+    if (text) out[key as QuoteSort] = text;
+  }
+  return out;
+}
+
+function latinFilterDigits(raw: string): string {
+  return raw
+    .replace(/[۰-۹]/g, (ch) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(ch)))
+    .replace(/[٠-٩]/g, (ch) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(ch)))
+    .replace(/[٬،]/g, '')
+    .trim();
+}
+
+function foldQuoteText(text: string): string {
+  return text.replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** فیلتر عددی روی همان رقمی که جدول نشان می‌دهد؛ «-» یعنی مقدار ندارد */
+function matchNumericFilter(value: number | null | undefined, raw: string, digits: number): boolean {
+  const text = latinFilterDigits(raw);
+  if (!text) return true;
+  if (text === '-') return value == null || Number.isNaN(value);
+  if (value == null || Number.isNaN(value)) return false;
+  const shown = Number(value.toFixed(digits)).toString();
+  return shown.includes(text);
+}
+
+function matchTextFilter(value: string, raw: string): boolean {
+  const text = foldQuoteText(raw);
+  if (!text) return true;
+  return foldQuoteText(value).includes(text);
 }
 
 const FETCH_HEADERS: Record<string, string> = {
@@ -482,6 +566,179 @@ export class MarketService implements OnModuleInit {
     return rows.map((row) => row.id);
   }
 
+  private toQuoteItem(
+    i: {
+      id: string;
+      symbol: string;
+      nameFa: string;
+      assetType: AssetType;
+      insCode: string | null;
+      meta: Prisma.JsonValue | null;
+      priceBars: Array<{
+        lastPrice: number | null;
+        closePrice: number | null;
+        eps: number | null;
+        pe: number | null;
+        volume: number | null;
+        tradeDate: Date;
+      }>;
+    },
+    fundamentals: QuoteFundamentals,
+  ) {
+    const bar = i.priceBars[0];
+    const source: BoardSource = {
+      id: i.id,
+      symbol: i.symbol,
+      nameFa: i.nameFa,
+      assetType: i.assetType,
+      lastPrice: bar?.lastPrice ?? null,
+      closePrice: bar?.closePrice ?? null,
+      volume: bar?.volume ?? null,
+      raw: null,
+      meta: i.meta,
+    };
+    const extra = describeQuote(source);
+    return {
+      id: i.id,
+      symbol: i.symbol,
+      nameFa: i.nameFa,
+      assetType: i.assetType,
+      insCode: i.insCode,
+      queue: extra.queue,
+      queueFa: extra.queueFa,
+      optionSideFa: extra.optionSideFa,
+      underlyingSymbol: extra.underlyingSymbol,
+      strike: extra.strike,
+      fundamentals,
+      last: bar
+        ? {
+            lastPrice: bar.lastPrice,
+            closePrice: bar.closePrice,
+            eps: bar.eps,
+            pe: bar.pe,
+            volume: bar.volume,
+            tradeDate: bar.tradeDate,
+          }
+        : null,
+    };
+  }
+
+  private quoteMatches(
+    row: { symbol: string; nameFa: string; last: { closePrice: number | null; eps: number | null; pe: number | null } | null; fundamentals: QuoteFundamentals },
+    filters: QuoteFilters,
+  ): boolean {
+    if (filters.symbol && !matchTextFilter(row.symbol, filters.symbol)) return false;
+    if (filters.name && !matchTextFilter(row.nameFa, filters.name)) return false;
+    if (filters.close && !matchNumericFilter(row.last?.closePrice, filters.close, 2)) return false;
+    if (filters.eps && !matchNumericFilter(row.last?.eps, filters.eps, 2)) return false;
+    if (filters.pe && !matchNumericFilter(row.last?.pe, filters.pe, 2)) return false;
+    const digits: Record<'fpe' | 'pb' | 'roe' | 'profitGrowth' | 'netMargin' | 'currentRatio' | 'debtToEquity', number> = {
+      fpe: 1,
+      pb: 1,
+      roe: 0,
+      profitGrowth: 0,
+      netMargin: 0,
+      currentRatio: 2,
+      debtToEquity: 2,
+    };
+    for (const key of FUND_KEYS) {
+      const raw = filters[key];
+      if (raw && !matchNumericFilter(row.fundamentals[key], raw, digits[key])) return false;
+    }
+    return true;
+  }
+
+  private compareQuotes(
+    a: { symbol: string; nameFa: string; last: { closePrice: number | null; eps: number | null; pe: number | null } | null; fundamentals: QuoteFundamentals },
+    b: { symbol: string; nameFa: string; last: { closePrice: number | null; eps: number | null; pe: number | null } | null; fundamentals: QuoteFundamentals },
+    sort: QuoteSort | undefined,
+    dir: 'asc' | 'desc',
+  ): number {
+    if (!sort || sort === 'symbol') return a.symbol.localeCompare(b.symbol, 'fa') * (dir === 'asc' || !sort ? 1 : -1);
+    if (sort === 'name') return a.nameFa.localeCompare(b.nameFa, 'fa') * (dir === 'asc' ? 1 : -1);
+    const num = (row: typeof a): number | null => {
+      if (sort === 'close') return row.last?.closePrice ?? null;
+      if (sort === 'eps') return row.last?.eps ?? null;
+      if (sort === 'pe') return row.last?.pe ?? null;
+      if (
+        sort === 'fpe' ||
+        sort === 'pb' ||
+        sort === 'roe' ||
+        sort === 'profitGrowth' ||
+        sort === 'netMargin' ||
+        sort === 'currentRatio' ||
+        sort === 'debtToEquity'
+      ) {
+        return row.fundamentals[sort];
+      }
+      return null;
+    };
+    const av = num(a);
+    const bv = num(b);
+    if (av == null && bv == null) return 0;
+    if (av == null) return 1;
+    if (bv == null) return -1;
+    return dir === 'asc' ? av - bv : bv - av;
+  }
+
+  private async listLatestScanned(input: {
+    where: Prisma.InstrumentWhereInput;
+    take: number;
+    page: number;
+    skip: number;
+    sort: QuoteSort | undefined;
+    dir: 'asc' | 'desc';
+    filters: QuoteFilters;
+  }) {
+    const [instruments, lastInstrument, lastBar] = await Promise.all([
+      this.prisma.instrument.findMany({
+        where: input.where,
+        orderBy: { symbol: 'asc' },
+        include: {
+          priceBars: {
+            orderBy: { tradeDate: 'desc' },
+            take: 1,
+            select: {
+              lastPrice: true,
+              closePrice: true,
+              eps: true,
+              pe: true,
+              volume: true,
+              tradeDate: true,
+            },
+          },
+        },
+      }),
+      this.prisma.instrument.aggregate({ where: { isActive: true }, _max: { updatedAt: true } }),
+      this.prisma.priceBar.aggregate({ _max: { createdAt: true } }),
+    ]);
+    const prices = new Map<string, number | null>();
+    for (const row of instruments) {
+      const bar = row.priceBars[0];
+      const close = bar?.closePrice && bar.closePrice > 0 ? bar.closePrice : null;
+      const last = bar?.lastPrice && bar.lastPrice > 0 ? bar.lastPrice : null;
+      prices.set(row.id, close ?? last);
+    }
+    const fundamentals = await loadLatestQuoteFundamentals(this.prisma, prices);
+    const filtered = instruments
+      .map((row) => this.toQuoteItem(row, fundamentals.get(row.id) ?? emptyQuoteFundamentals()))
+      .filter((row) => this.quoteMatches(row, input.filters));
+    const direction = input.sort === 'symbol' || input.sort === 'name' ? input.dir : input.dir;
+    filtered.sort(
+      (a, b) => this.compareQuotes(a, b, input.sort, direction) || a.symbol.localeCompare(b.symbol, 'fa'),
+    );
+    const stamps = [lastInstrument._max.updatedAt, lastBar._max.createdAt].filter((d): d is Date => d instanceof Date);
+    const updatedAt = stamps.length > 0 ? new Date(Math.max(...stamps.map((d) => d.getTime()))).toISOString() : null;
+    return {
+      items: filtered.slice(input.skip, input.skip + input.take),
+      total: filtered.length,
+      page: input.page,
+      pageSize: input.take,
+      totalPages: Math.max(1, Math.ceil(filtered.length / input.take)),
+      updatedAt,
+    };
+  }
+
   async listLatest(params: {
     q?: string;
     assetType?: AssetType;
@@ -489,12 +746,14 @@ export class MarketService implements OnModuleInit {
     page?: number;
     sort?: string;
     dir?: string;
+    filters?: string;
   }) {
     const take = Math.min(Math.max(params.take ?? 20, 1), 100);
     const page = Math.max(params.page ?? 1, 1);
     const skip = (page - 1) * take;
-    const sort = params.sort === 'eps' || params.sort === 'pe' ? params.sort : undefined;
+    const sort = QUOTE_SORTS.has(params.sort ?? '') ? (params.sort as QuoteSort) : undefined;
     const dir = params.dir === 'asc' ? 'asc' : 'desc';
+    const filters = parseQuoteFilters(params.filters);
     const where = {
       isActive: true,
       assetType: params.assetType ? params.assetType : { not: AssetType.INDEX },
@@ -502,16 +761,23 @@ export class MarketService implements OnModuleInit {
       ...(await visibleInstrumentsWhere(this.prisma)),
     };
 
-    const orderedIds = sort
-      ? await this.instrumentIdsByLatestRatio({
-          q: params.q,
-          assetType: params.assetType,
-          sort,
-          dir,
-          skip,
-          take,
-        })
-      : null;
+    const barSort = sort === 'eps' || sort === 'pe';
+    const scanAll = Object.keys(filters).length > 0 || (sort != null && !barSort);
+    if (scanAll) {
+      return this.listLatestScanned({ where, take, page, skip, sort, dir, filters });
+    }
+
+    const orderedIds =
+      sort === 'eps' || sort === 'pe'
+        ? await this.instrumentIdsByLatestRatio({
+            q: params.q,
+            assetType: params.assetType,
+            sort,
+            dir,
+            skip,
+            take,
+          })
+        : null;
     const [total, instruments, lastInstrument, lastBar] = await Promise.all([
       this.prisma.instrument.count({ where }),
       this.prisma.instrument.findMany({
@@ -548,43 +814,15 @@ export class MarketService implements OnModuleInit {
           .map((id) => instruments.find((row) => row.id === id))
           .filter((row): row is (typeof instruments)[number] => Boolean(row))
       : instruments;
-    const items = ordered.map((i) => {
-      const bar = i.priceBars[0];
-      const source: BoardSource = {
-        id: i.id,
-        symbol: i.symbol,
-        nameFa: i.nameFa,
-        assetType: i.assetType,
-        lastPrice: bar?.lastPrice ?? null,
-        closePrice: bar?.closePrice ?? null,
-        volume: bar?.volume ?? null,
-        raw: null,
-        meta: i.meta,
-      };
-      const extra = describeQuote(source);
-      return {
-        id: i.id,
-        symbol: i.symbol,
-        nameFa: i.nameFa,
-        assetType: i.assetType,
-        insCode: i.insCode,
-        queue: extra.queue,
-        queueFa: extra.queueFa,
-        optionSideFa: extra.optionSideFa,
-        underlyingSymbol: extra.underlyingSymbol,
-        strike: extra.strike,
-        last: bar
-          ? {
-              lastPrice: bar.lastPrice,
-              closePrice: bar.closePrice,
-              eps: bar.eps,
-              pe: bar.pe,
-              volume: bar.volume,
-              tradeDate: bar.tradeDate,
-            }
-          : null,
-      };
-    });
+    const prices = new Map<string, number | null>();
+    for (const row of ordered) {
+      const bar = row.priceBars[0];
+      const close = bar?.closePrice && bar.closePrice > 0 ? bar.closePrice : null;
+      const last = bar?.lastPrice && bar.lastPrice > 0 ? bar.lastPrice : null;
+      prices.set(row.id, close ?? last);
+    }
+    const fundamentals = await loadLatestQuoteFundamentals(this.prisma, prices);
+    const items = ordered.map((i) => this.toQuoteItem(i, fundamentals.get(i.id) ?? emptyQuoteFundamentals()));
 
     const stamps = [lastInstrument._max.updatedAt, lastBar._max.createdAt].filter(
       (d): d is Date => d instanceof Date,
@@ -912,7 +1150,7 @@ export class MarketService implements OnModuleInit {
     const top = (list: typeof rows) => list.slice(0, 20);
     return {
       noteFa:
-        'شمارش از آخرین گزارش ماهانهٔ آنالیزشدهٔ هر صندوق در برابر گزارش ماه قبل‌ترش است. خرید صندوق‌ها نشانهٔ تقاضای آگاه است، نه توصیهٔ خرید.',
+        'برای هر نماد، آخرین گزارش آنالیزشدهٔ هر صندوق با سال و ماه خود گزارش سنجیده می‌شود، نه با زمان ثبت در سیستم، و با گزارش ماه قبل‌ترش مقایسه می‌شود. خرید صندوق‌ها نشانهٔ تقاضای آگاه است، نه توصیهٔ خرید.',
       buys: top(rows.filter((r) => r.buyers > 0).sort((a, b) => b.buyers - a.buyers || b.net - a.net)),
       sells: top(rows.filter((r) => r.sellers > 0).sort((a, b) => b.sellers - a.sellers || a.net - b.net)),
       held: top(rows.filter((r) => r.holders > 0).sort((a, b) => b.holders - a.holders || (b.avgWeightPct ?? 0) - (a.avgWeightPct ?? 0))),

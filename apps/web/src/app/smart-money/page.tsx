@@ -50,7 +50,7 @@ export default function SmartMoneyPage() {
       <div>
         <h1 className="text-3xl font-bold">پول هوشمند</h1>
         <p className="mt-2 text-navy-800/70">
-          سهم‌هایی که صندوق‌های برتر در آخرین گزارش ماهانه خریده، فروخته یا نگه داشته‌اند.
+          سهم‌هایی که صندوق‌های برتر در آخرین گزارش ماهانه‌شان — بر اساس تاریخ خود گزارش، نه زمان بارگذاری — خریده، فروخته یا نگه داشته‌اند.
         </p>
         <div className="mt-2">
           <DataFreshness keys={['fundReportMonth', 'stockPrices']} />

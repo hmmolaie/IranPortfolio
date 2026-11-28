@@ -7,5 +7,6 @@ import { LlmModule } from '../llm/llm.module';
   imports: [LlmModule],
   controllers: [LessonsController],
   providers: [LessonsService],
+  exports: [LessonsService],
 })
 export class LessonsModule {}

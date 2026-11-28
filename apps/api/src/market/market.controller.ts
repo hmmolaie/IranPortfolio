@@ -62,6 +62,7 @@ export class MarketController {
     @Query('page') page?: string,
     @Query('sort') sort?: string,
     @Query('dir') dir?: string,
+    @Query('filters') filters?: string,
   ) {
     return this.market.listLatest({
       q,
@@ -70,6 +71,7 @@ export class MarketController {
       page: page ? Number(page) : undefined,
       sort,
       dir,
+      filters,
     });
   }
 

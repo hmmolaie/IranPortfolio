@@ -5,6 +5,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { LlmService } from '../llm/llm.service';
 import { SOCIAL_NETWORK_LABEL_FA, replaceSocialNetworkBrandFa } from '../llm/social-source-wording';
 import { UsersService } from '../users/users.service';
+import { LessonsService } from '../lessons/lessons.service';
 import { daysAgoDateKey, tehranDateFa, tehranDateKey, tehranHour, tehranTimeParts } from './tehran-date';
 import { isRefreshSlot, readRefreshSchedule, saveRefreshSchedule } from '../content-refresh/refresh-schedule';
 
@@ -45,7 +46,24 @@ export class NewsService {
     private readonly prisma: PrismaService,
     private readonly llm: LlmService,
     private readonly users: UsersService,
+    private readonly lessons: LessonsService,
   ) {}
+
+  /** خلاصهٔ گزارش‌های کلان ذخیره‌شده در درس‌آموخته‌های مدیر، برای صفحهٔ اخبار */
+  async macroReports() {
+    const ownerId = await this.users.getAdminUserId();
+    if (!ownerId) return [];
+    return this.lessons.listMacroReports(ownerId);
+  }
+
+  /** PDF یا نشانی گزارش کلان را به مدل می‌دهد و درس‌ها را برای مدیر ذخیره می‌کند */
+  ingestMacroReport(userId: string, file: Express.Multer.File | undefined, sourceUrl?: string) {
+    return this.ownerId(userId).then((ownerId) => this.lessons.ingestMacroReport(ownerId, { file, sourceUrl }));
+  }
+
+  private async ownerId(userId: string): Promise<string> {
+    return (await this.users.getAdminUserId()) ?? userId;
+  }
 
   getRefreshSchedule() {
     return readRefreshSchedule(this.prisma);

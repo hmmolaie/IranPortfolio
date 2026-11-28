@@ -39,6 +39,18 @@ type NewsListResponse = {
   batches: NewsBatch[];
 };
 
+type MacroLesson = { id: string; titleFa: string; bodyFa: string; createdAt: string };
+
+type MacroReport = {
+  source: string;
+  reportDateFa: string | null;
+  reportKindFa: string | null;
+  reportTitleFa: string | null;
+  summaryFa: string;
+  createdAt: string;
+  lessons: MacroLesson[];
+};
+
 const DIRECTION_FA: Record<string, string> = {
   bullish: 'مثبت',
   bearish: 'منفی',
@@ -140,11 +152,21 @@ export default function NewsPage() {
   const [data, setData] = useState<NewsListResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [role, setRole] = useState<UserRole | null>(null);
+  const [reports, setReports] = useState<MacroReport[] | null>(null);
+  const [reportUrl, setReportUrl] = useState('');
+  const [reportFile, setReportFile] = useState<File | null>(null);
+  const [fileKey, setFileKey] = useState(0);
+  const [ingesting, setIngesting] = useState(false);
   const isAdmin = role === 'ADMIN';
 
   async function load() {
     const res = await api<NewsListResponse>('/news?days=21');
     setData(res);
+  }
+
+  async function loadReports() {
+    const res = await api<MacroReport[]>('/news/macro-reports');
+    setReports(res);
   }
 
   useEffect(() => {
@@ -163,6 +185,7 @@ export default function NewsPage() {
       })
       .catch(() => undefined);
     load().catch(() => undefined);
+    loadReports().catch(() => undefined);
   }, [router]);
 
   async function refresh() {
@@ -175,6 +198,34 @@ export default function NewsPage() {
       toast.error((e as Error).message);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function ingestReport() {
+    if (!reportFile && !reportUrl.trim()) {
+      toast.error('فایل PDF یا نشانی گزارش را وارد کنید.');
+      return;
+    }
+    setIngesting(true);
+    try {
+      const body = new FormData();
+      if (reportFile) body.append('file', reportFile);
+      if (reportUrl.trim()) body.append('sourceUrl', reportUrl.trim());
+      const res = await api<{
+        reportDateFa: string | null;
+        reportKindFa: string;
+        createdCount: number;
+      }>('/news/macro-reports', { method: 'POST', body });
+      setReportFile(null);
+      setFileKey((n) => n + 1);
+      setReportUrl('');
+      await loadReports();
+      const date = res.reportDateFa ? ` تاریخ گزارش: ${res.reportDateFa}.` : '';
+      toast.success(`${res.createdCount} درس از ${res.reportKindFa} به درس‌آموخته‌ها اضافه شد.${date}`);
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setIngesting(false);
     }
   }
 
@@ -201,6 +252,71 @@ export default function NewsPage() {
           </p>
         </div>
       </div>
+
+      <section className="card space-y-4">
+        <div>
+          <h2 className="text-lg font-semibold">دریافت گزارشات کلان اقتصادی</h2>
+          <p className="mt-1 text-sm leading-7 text-navy-800/60">
+            ترازنامهٔ بانک مرکزی، گزارش سازمان برنامه و بودجه، لایحهٔ بودجه یا گزارش شاپرک. مدل تاریخ گزارش، متغیرهای کلان و پیش‌بینی‌ها را استخراج می‌کند و به درس‌آموخته‌ها می‌افزاید.
+          </p>
+        </div>
+        {isAdmin && (
+          <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+            <label className="block text-sm">
+              <span className="mb-1 block text-navy-800/70">فایل PDF</span>
+              <input
+                key={fileKey}
+                type="file"
+                accept="application/pdf,.pdf"
+                className="w-full text-sm"
+                onChange={(e) => setReportFile(e.target.files?.[0] ?? null)}
+                disabled={ingesting}
+              />
+            </label>
+            <label className="block text-sm">
+              <span className="mb-1 block text-navy-800/70">یا نشانی فایل</span>
+              <input
+                className="input w-full"
+                dir="ltr"
+                placeholder="https://..."
+                value={reportUrl}
+                onChange={(e) => setReportUrl(e.target.value)}
+                disabled={ingesting}
+              />
+            </label>
+            <button className="btn-primary" onClick={ingestReport} disabled={ingesting}>
+              {ingesting ? 'در حال خواندن گزارش...' : 'استخراج و افزودن به درس‌ها'}
+            </button>
+          </div>
+        )}
+        {reports && reports.length === 0 && (
+          <p className="text-sm text-navy-800/55">هنوز گزارشی ثبت نشده است.</p>
+        )}
+        {reports?.map((report) => (
+          <article key={report.source} className="rounded-xl border border-navy-100 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <h3 className="font-semibold">{report.reportTitleFa || report.reportKindFa || 'گزارش کلان'}</h3>
+              <span className="text-xs text-navy-800/55">
+                {report.reportDateFa ? `تاریخ گزارش: ${report.reportDateFa}` : 'تاریخ در گزارش پیدا نشد'}
+              </span>
+            </div>
+            {report.reportKindFa && <p className="mt-1 text-xs text-navy-800/55">{report.reportKindFa}</p>}
+            {report.summaryFa && (
+              <p className="mt-2 whitespace-pre-line text-sm leading-7 text-navy-800/80">{report.summaryFa}</p>
+            )}
+            {report.lessons.length > 0 && (
+              <ul className="mt-3 space-y-2">
+                {report.lessons.map((lesson) => (
+                  <li key={lesson.id} className="text-sm leading-7">
+                    <strong>{lesson.titleFa}</strong>
+                    <p className="whitespace-pre-line text-navy-800/75">{lesson.bodyFa}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </article>
+        ))}
+      </section>
 
       {todayBatch?.summaryFa && (
         <section className="card">

@@ -7,7 +7,7 @@ function bucketOf(source: string | null): LessonBucket {
   if (source === 'fund_report') return 'fund';
   if (source?.startsWith('world_macro_news')) return 'world';
   if (source === 'monthly_eval') return 'eval';
-  // فایل PDF اقتصاد ایران، درس دستی ادمین و منابع قدیمی بی‌نام
+  // فایل PDF اقتصاد ایران، گزارش کلان (بانک مرکزی، بودجه، شاپرک)، درس دستی و منابع بی‌نام
   return 'economy';
 }
 

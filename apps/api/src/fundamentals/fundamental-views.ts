@@ -2,7 +2,7 @@
  * نمای بنیادی آخرین صورت مالی هر سهم با آخرین قیمت؛ هم صفحه‌ها و هم System One و آنالیز سبد از همین می‌خوانند.
  * فقط دیتابیس و محاسبهٔ کد، بدون مدل زبانی.
  */
-import type { FinancialStatement } from '@prisma/client';
+import { Prisma, type FinancialStatement } from '@prisma/client';
 import {
   FINANCIAL_REPORT_TYPE_LABELS_FA,
   type FinancialFigures,
@@ -124,4 +124,64 @@ export async function loadLatestFundamentalViews(
       override && override > 0 ? { price: override, date: new Date() } : prices.get(row.instrumentId) ?? null;
     return buildFundamentalView(row, row.instrument, price, drivers);
   });
+}
+
+/** نسبت‌هایی که جدول بازار نشان می‌دهد؛ آخرین صورت مالی آنالیزشدهٔ هر نماد */
+export type QuoteFundamentals = {
+  fpe: number | null;
+  pb: number | null;
+  roe: number | null;
+  profitGrowth: number | null;
+  netMargin: number | null;
+  currentRatio: number | null;
+  debtToEquity: number | null;
+};
+
+const EMPTY_QUOTE_FUNDAMENTALS: QuoteFundamentals = {
+  fpe: null,
+  pb: null,
+  roe: null,
+  profitGrowth: null,
+  netMargin: null,
+  currentRatio: null,
+  debtToEquity: null,
+};
+
+export function emptyQuoteFundamentals(): QuoteFundamentals {
+  return { ...EMPTY_QUOTE_FUNDAMENTALS };
+}
+
+/**
+ * آخرین نسبت‌های استخراج‌شده برای همین نمادها.
+ * قیمت همان قیمت پایانی (وگرنه آخرین معامله) است تا P/E و P/B با صفحهٔ بنیادی یکی باشد.
+ */
+export async function loadLatestQuoteFundamentals(
+  prisma: PrismaService,
+  prices: Map<string, number | null>,
+): Promise<Map<string, QuoteFundamentals>> {
+  const out = new Map<string, QuoteFundamentals>();
+  const ids = [...prices.keys()];
+  if (!ids.length) return out;
+  const rows = await prisma.$queryRaw<
+    Array<{ instrumentId: string; figures: unknown; periodMonths: number | null }>
+  >`
+    SELECT DISTINCT ON ("instrumentId") "instrumentId", figures, "periodMonths"
+    FROM "FinancialStatement"
+    WHERE "analysisStatus" = 'done'
+      AND "instrumentId" IN (${Prisma.join(ids)})
+    ORDER BY "instrumentId", "periodEndKey" DESC NULLS LAST, "createdAt" DESC
+  `;
+  for (const row of rows) {
+    const ratios = computeRatios(normalizeFigures(row.figures), row.periodMonths, prices.get(row.instrumentId) ?? null);
+    out.set(row.instrumentId, {
+      fpe: ratios.pe,
+      pb: ratios.pb,
+      roe: ratios.roe,
+      profitGrowth: ratios.profitGrowth,
+      netMargin: ratios.netMargin,
+      currentRatio: ratios.currentRatio,
+      debtToEquity: ratios.debtToEquity,
+    });
+  }
+  return out;
 }

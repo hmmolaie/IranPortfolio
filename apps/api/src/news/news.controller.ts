@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Put, Query, Req, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { Type } from 'class-transformer';
 import { IsInt, IsOptional, Max, Min } from 'class-validator';
 import { NewsService } from './news.service';
@@ -75,6 +76,24 @@ export class NewsController {
   @UseGuards(AdminGuard)
   refresh(@Req() req: { user: { userId: string } }) {
     return this.news.refresh(req.user.userId, { force: true });
+  }
+
+  /** خلاصهٔ درس‌های استخراج‌شده از گزارش‌های کلان */
+  @Get('macro-reports')
+  macroReports() {
+    return this.news.macroReports();
+  }
+
+  /** PDF یا نشانی گزارش بانک مرکزی، سازمان برنامه، لایحه بودجه یا شاپرک */
+  @Post('macro-reports')
+  @UseGuards(AdminGuard)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 35 * 1024 * 1024 } }))
+  ingestMacroReport(
+    @Req() req: { user: { userId: string } },
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Body('sourceUrl') sourceUrl?: string,
+  ) {
+    return this.news.ingestMacroReport(req.user.userId, file, sourceUrl);
   }
 
   @Get('schedule')

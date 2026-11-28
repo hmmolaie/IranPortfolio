@@ -38,6 +38,7 @@ const SECTION_LABELS: Record<string, string> = {
   portfolio_chat: 'چت سبد',
   monthly_eval: 'ارزیابی ماهانه سبد',
   iran_economy_pdf_lessons: 'درس از PDF',
+  macro_report_lessons: 'گزارش کلان اقتصادی',
   macro_qa: 'پرسش اقتصاد ایران',
   market_symbol_qa: 'پرسش نماد',
   market_tehran_chat: 'چت بازار تهران',

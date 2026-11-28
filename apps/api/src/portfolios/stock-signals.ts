@@ -130,6 +130,7 @@ export type FundTally = { holders: number; buyers: number; sellers: number; weig
 
 /**
  * رفتار صندوق‌های پیگیری‌شده با هر سهم در آخرین گزارش ماهانه نسبت به گزارش ماه قبل‌ترش.
+ * آخرین گزارش هر صندوق با سال و ماه همان گزارش انتخاب می‌شود، نه با زمان ثبت در سیستم.
  * کلید، نماد بورسی یکسان‌شده است: نماد یا نام کاملی که مدل از گزارش خوانده با جدول نمادها تطبیق داده می‌شود.
  * هر صندوق یک‌بار شمرده می‌شود حتی اگر چند کاربر آن را تعریف کرده باشند.
  */
@@ -143,12 +144,12 @@ export async function fundMoveTally(prisma: PrismaService): Promise<Map<string, 
       reportMonthNum: { not: null },
       analysisStatus: 'done',
     },
+    orderBy: [{ reportYear: 'desc' }, { reportMonthNum: 'desc' }],
     select: {
       id: true,
       fundDefinitionId: true,
       reportYear: true,
       reportMonthNum: true,
-      createdAt: true,
       fundDefinition: { select: { nameFa: true } },
     },
   });
@@ -166,12 +167,19 @@ export async function fundMoveTally(prisma: PrismaService): Promise<Map<string, 
   }
   const pairs: Array<{ latestId: string; previousId: string | null }> = [];
   for (const list of byFund.values()) {
-    // آخرین ماه؛ اگر یک ماه چند گزارش دارد تازه‌ترین ثبت
-    list.sort((a, b) => monthIndex(b) - monthIndex(a) || b.createdAt.getTime() - a.createdAt.getTime());
-    const latest = list[0];
+    // آخرین سال و ماه گزارش. زمان ثبت در سیستم (createdAt) در انتخاب دخالت نمی‌کند؛
+    // اگر چند گزارش همان ماه باشند، اولی در همین ترتیب سال/ماه می‌ماند.
+    let latest = list[0];
+    for (const report of list) {
+      if (monthIndex(report) > monthIndex(latest)) latest = report;
+    }
     if (newest - monthIndex(latest) > FUND_REPORT_MAX_AGE_MONTHS) continue;
     // گزارش قبلی باید از ماهی قبل‌تر باشد، نه نسخهٔ دیگری از همان ماه
-    const previous = list.find((r) => monthIndex(r) < monthIndex(latest)) ?? null;
+    let previous: (typeof list)[number] | null = null;
+    for (const report of list) {
+      if (monthIndex(report) >= monthIndex(latest)) continue;
+      if (!previous || monthIndex(report) > monthIndex(previous)) previous = report;
+    }
     pairs.push({ latestId: latest.id, previousId: previous?.id ?? null });
   }
   if (!pairs.length) return tally;
