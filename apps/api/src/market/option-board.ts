@@ -636,6 +636,14 @@ export type ValuableOption = {
   tradeVolume: number | null;
   buyQueueVolume: number | null;
   sellQueueVolume: number | null;
+  /** قیمت نظری بلک‌شولز و یونانی‌ها؛ اگر نوسان یا نرخ کافی نباشد null است */
+  bsPrice: number | null;
+  bsGap: number | null;
+  delta: number | null;
+  gamma: number | null;
+  theta: number | null;
+  vega: number | null;
+  rho: number | null;
   reasonFa: string;
 };
 
@@ -733,6 +741,13 @@ export function listValuableOptions(rows: BoardSource[], inflationPct: number | 
       tradeVolume: row.volume,
       buyQueueVolume: queueBookVolume(row, 'buy'),
       sellQueueVolume: queueBookVolume(row, 'sell'),
+      bsPrice: null,
+      bsGap: null,
+      delta: null,
+      gamma: null,
+      theta: null,
+      vega: null,
+      rho: null,
       reasonFa: `${sideFa} سررسیدنشده.${daysNote}`,
     });
   }

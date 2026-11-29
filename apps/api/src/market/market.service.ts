@@ -35,6 +35,7 @@ import {
   type QueueSide,
   type ValuableOption,
 } from './option-board';
+import { annualizedVol, blackScholes } from './black-scholes';
 import {
   LIVE_SESSION_END_MIN,
   LIVE_SESSION_START_MIN,
@@ -1309,19 +1310,87 @@ export class MarketService implements OnModuleInit {
   }
 
   async getValuableOptions() {
-    const rows = await this.latestOptionBoardPrices();
-    const inflationPct = await this.latestInflationPct();
+    const [rows, macro] = await Promise.all([
+      this.latestOptionBoardPrices(),
+      this.prisma.macroSnapshot.findFirst({
+        where: { OR: [{ interestRatePct: { not: null } }, { inflationPct: { not: null } }] },
+        orderBy: { asOfDate: 'desc' },
+        select: { interestRatePct: true, inflationPct: true },
+      }),
+    ]);
+    const inflationPct =
+      macro?.inflationPct != null && Number.isFinite(macro.inflationPct) ? macro.inflationPct : null;
+    const ratePct =
+      macro?.interestRatePct != null && Number.isFinite(macro.interestRatePct)
+        ? macro.interestRatePct
+        : inflationPct;
+    const items = listValuableOptions(rows, inflationPct);
+    await this.attachBlackScholes(items, ratePct);
     // هر اینجست اختیار (کرون یا دکمهٔ ادمین) Instrument را upsert می‌کند و updatedAt تازه می‌شود
     const lastOption = await this.prisma.instrument.aggregate({
       where: { assetType: AssetType.OPTION, isActive: true },
       _max: { updatedAt: true },
     });
     return {
-      disclaimerFa: 'این فهرست از قیمت ذخیره‌شدهٔ اختیار و دارایی پایه حساب شده و توصیهٔ قطعی معامله نیست.',
+      disclaimerFa:
+        'این فهرست از قیمت ذخیره‌شدهٔ اختیار و دارایی پایه حساب شده و توصیهٔ قطعی معامله نیست. بلک‌شولز با نوسان روزانهٔ اخیر سهم پایه و نرخ بهرهٔ ذخیره‌شده است؛ اگر نرخ بهره نباشد از تورم استفاده می‌شود.',
       inflationPct,
       updatedAt: lastOption._max.updatedAt?.toISOString() ?? null,
-      items: listValuableOptions(rows, inflationPct),
+      items,
     };
+  }
+
+  /** نوسان تاریخی هر سهم پایه و سپس یونانی‌ها. قیمت بازار منهای بلک‌شولز در bsGap می‌ماند. */
+  private async attachBlackScholes(items: ValuableOption[], ratePct: number | null) {
+    const foldSymbol = (value: string) =>
+      value.trim().replace(/[يك]/g, (ch) => (ch === 'ي' ? 'ی' : 'ک')).replace(/\u200c/g, '');
+    const symbols = [...new Set(items.map((item) => item.underlyingSymbol).filter(Boolean))];
+    if (!symbols.length || ratePct == null) return;
+    const rate = ratePct / 100;
+    const bars = await this.prisma.$queryRaw<Array<{ symbol: string; price: number }>>`
+      SELECT symbol, price FROM (
+        SELECT i.symbol AS symbol,
+               COALESCE(pb."closePrice", pb."lastPrice") AS price,
+               ROW_NUMBER() OVER (PARTITION BY i.id ORDER BY pb."tradeDate" DESC) AS rn
+        FROM "PriceBar" pb
+        INNER JOIN "Instrument" i ON i.id = pb."instrumentId"
+        WHERE i."assetType"::text = 'STOCK'
+          AND i.symbol IN (${Prisma.join(symbols)})
+          AND COALESCE(pb."closePrice", pb."lastPrice") > 0
+      ) s
+      WHERE rn <= 40
+      ORDER BY symbol, rn DESC
+    `;
+    const chronological = new Map<string, number[]>();
+    for (const bar of bars) {
+      const key = foldSymbol(bar.symbol);
+      const list = chronological.get(key) ?? [];
+      list.push(Number(bar.price));
+      chronological.set(key, list);
+    }
+    const volBySymbol = new Map<string, number>();
+    for (const [symbol, prices] of chronological) {
+      const vol = annualizedVol(prices);
+      if (vol != null) volBySymbol.set(symbol, vol);
+    }
+    for (const item of items) {
+      const model = blackScholes({
+        side: item.side,
+        spot: item.underlyingPrice,
+        strike: item.strike,
+        days: item.daysLeft,
+        rate,
+        vol: volBySymbol.get(foldSymbol(item.underlyingSymbol)) ?? null,
+      });
+      if (!model) continue;
+      item.bsPrice = model.price;
+      item.bsGap = item.premium != null && item.premium > 0 ? Math.round(item.premium - model.price) : null;
+      item.delta = model.delta;
+      item.gamma = model.gamma;
+      item.theta = model.theta;
+      item.vega = model.vega;
+      item.rho = model.rho;
+    }
   }
 
   /** آخرین قیمت بدون ستون خام؛ خواندن خام همهٔ نمادها پاسخ را سنگین و قطع می‌کند. */

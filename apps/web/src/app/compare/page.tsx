@@ -90,7 +90,8 @@ function CompareChart({ series }: { series: Series[] }) {
   if (mid !== xDates[0] && mid !== xDates[1]) xDates.splice(1, 0, mid);
 
   return (
-    <svg viewBox={`0 0 ${width} ${height}`} className="h-auto w-full" dir="ltr" role="img">
+    <div dir="ltr">
+    <svg viewBox={`0 0 ${width} ${height}`} className="h-auto w-full" role="img">
       {yTicks.map((tick) => (
         <g key={tick}>
           <line x1={left} x2={width - right} y1={yAt(tick)} y2={yAt(tick)} stroke="#e2e8f0" />
@@ -122,6 +123,7 @@ function CompareChart({ series }: { series: Series[] }) {
         </text>
       ))}
     </svg>
+    </div>
   );
 }
 

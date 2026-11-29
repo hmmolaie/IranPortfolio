@@ -24,6 +24,13 @@ export type OptionsTableRow = {
   tradeVolume?: number | null;
   buyQueueVolume?: number | null;
   sellQueueVolume?: number | null;
+  bsPrice?: number | null;
+  bsGap?: number | null;
+  delta?: number | null;
+  gamma?: number | null;
+  theta?: number | null;
+  vega?: number | null;
+  rho?: number | null;
   reasonFa: string;
 };
 
@@ -40,6 +47,13 @@ type SortKey =
   | 'buyQueue'
   | 'sellQueue'
   | 'daysLeft'
+  | 'delta'
+  | 'gamma'
+  | 'rho'
+  | 'theta'
+  | 'vega'
+  | 'bsPrice'
+  | 'bsGap'
   | 'profit'
   | 'realProfit';
 
@@ -68,6 +82,21 @@ const COLUMNS: Array<{ key: SortKey; label: string; help?: string; fixed?: boole
   { key: 'buyQueue', label: 'حجم صف خرید' },
   { key: 'sellQueue', label: 'حجم صف فروش' },
   { key: 'daysLeft', label: 'روز مانده', help: 'روز تقویمی تا سررسید' },
+  { key: 'delta', label: 'دلتا', help: 'تغییر قیمت اختیار به ازای یک واحد تغییر قیمت سهم' },
+  { key: 'gamma', label: 'گاما', help: 'تغییر دلتا به ازای یک واحد تغییر قیمت سهم' },
+  { key: 'rho', label: 'رو', help: 'تغییر قیمت اختیار به ازای یک درصد تغییر نرخ بهره' },
+  { key: 'theta', label: 'تتا', help: 'تغییر قیمت اختیار در یک روز، اگر بقیهٔ ورودی‌ها ثابت بمانند' },
+  { key: 'vega', label: 'وگا', help: 'تغییر قیمت اختیار به ازای یک درصد تغییر نوسان' },
+  {
+    key: 'bsPrice',
+    label: 'بلک‌شولز',
+    help: 'قیمت نظری بدون سود نقدی. نوسان از بازده روزانهٔ اخیر سهم پایه است و نرخ بهره از آخرین نرخ ذخیره‌شده؛ اگر نرخ بهره نباشد از تورم استفاده می‌شود.',
+  },
+  {
+    key: 'bsGap',
+    label: 'اختلاف از بلک‌شولز',
+    help: 'قیمت بازار منهای قیمت بلک‌شولز. منفی (سبز) یعنی ارزان‌تر از مدل و مثبت (قرمز) یعنی گران‌تر از مدل.',
+  },
   {
     key: 'profit',
     label: 'سود',
@@ -183,6 +212,13 @@ function costGapPct(row: OptionsTableRow): number | null {
   return (gap / reference) * 100;
 }
 
+function formatGreek(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value)) return '—';
+  const abs = Math.abs(value);
+  const digits = abs >= 100 ? 1 : abs >= 1 ? 2 : abs >= 0.01 ? 4 : 6;
+  return value.toLocaleString('fa-IR', { maximumFractionDigits: digits });
+}
+
 function formatQueue(value: number | null | undefined): string {
   if (value == null) return '—';
   return formatNum(value);
@@ -237,6 +273,27 @@ function cellContent(row: OptionsTableRow, key: SortKey): React.ReactNode {
       return formatQueue(row.sellQueueVolume);
     case 'daysLeft':
       return row.daysLeft == null ? '—' : Math.round(row.daysLeft).toLocaleString('fa-IR');
+    case 'delta':
+      return formatGreek(row.delta);
+    case 'gamma':
+      return formatGreek(row.gamma);
+    case 'rho':
+      return formatGreek(row.rho);
+    case 'theta':
+      return formatGreek(row.theta);
+    case 'vega':
+      return formatGreek(row.vega);
+    case 'bsPrice':
+      return row.bsPrice == null ? '—' : formatNum(row.bsPrice);
+    case 'bsGap': {
+      if (row.bsGap == null) return '—';
+      const tone = row.bsGap < 0 ? 'text-emerald-700' : row.bsGap > 0 ? 'text-red-700' : undefined;
+      return (
+        <span dir="ltr" className={tone}>
+          {formatNum(row.bsGap)}
+        </span>
+      );
+    }
     case 'profit':
       if (row.profitRial == null || row.profitPct == null) return <span className="text-navy-800/45">—</span>;
       return (
@@ -285,6 +342,13 @@ function sortValue(row: OptionsTableRow, key: SortKey): string | number | null {
   if (key === 'buyQueue') return row.buyQueueVolume ?? null;
   if (key === 'sellQueue') return row.sellQueueVolume ?? null;
   if (key === 'daysLeft') return row.daysLeft;
+  if (key === 'delta') return row.delta ?? null;
+  if (key === 'gamma') return row.gamma ?? null;
+  if (key === 'rho') return row.rho ?? null;
+  if (key === 'theta') return row.theta ?? null;
+  if (key === 'vega') return row.vega ?? null;
+  if (key === 'bsPrice') return row.bsPrice ?? null;
+  if (key === 'bsGap') return row.bsGap ?? null;
   if (key === 'realProfit') return row.realProfitRial;
   return row.profitRial;
 }
@@ -571,13 +635,13 @@ export function OptionsValueTable({
         className={compact ? 'card overflow-x-auto p-0' : 'card max-h-[calc(3.25rem+10*4rem)] overflow-auto p-0'}
         onScroll={compact ? undefined : onTableScroll}
       >
-        <table className="min-w-full text-sm">
+        <table className="w-max min-w-full text-sm">
           <thead className="sticky top-0 z-10 bg-navy-900 text-white">
             <tr>
               {columns.map((column) => (
                 <th
                   key={column.key}
-                  className={`px-3 py-3 text-start font-medium${column.key === 'profit' ? ' w-20' : ''}`}
+                  className={`whitespace-nowrap px-3 py-3 text-start font-medium${column.key === 'profit' ? ' w-20' : ''}`}
                   title={column.help}
                 >
                   <button type="button" className="font-medium text-white" onClick={() => toggleSort(column.key)}>
@@ -608,10 +672,10 @@ export function OptionsValueTable({
                     key={column.key}
                     className={
                       column.key === 'profit'
-                        ? 'w-20 px-2 py-2.5'
+                        ? 'w-20 whitespace-nowrap px-2 py-2.5'
                         : column.key === 'symbol'
-                          ? 'px-3 py-2.5 font-medium'
-                          : 'px-3 py-2.5'
+                          ? 'whitespace-nowrap px-3 py-2.5 font-medium'
+                          : 'whitespace-nowrap px-3 py-2.5'
                     }
                   >
                     {cellContent(row, column.key)}
