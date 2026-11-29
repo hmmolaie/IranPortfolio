@@ -48,6 +48,7 @@ import {
   type LiveEquivalent,
 } from './live-equivalents';
 import { fundMoveTally, symbolKey } from '../portfolios/stock-signals';
+import { addIsoDays, buildCompare, isCompareRange, type CompareRange } from './market-compare';
 import {
   brsEndpoint,
   readBrsApiAccess,
@@ -2115,6 +2116,76 @@ export class MarketService implements OnModuleInit {
     }
 
     return { tradeDate: dEven, upserted, source };
+  }
+
+  /**
+   * درصد تغییر شاخص کل، هم‌وزن، نسخهٔ دلاری آن‌ها، دلار آزاد و طلای ۱۸ عیار
+   * از ابتدای بازه. قیمت اسمی برنمی‌گردد.
+   */
+  async compareMarkets(rangeRaw?: string) {
+    const range: CompareRange = isCompareRange(rangeRaw) ? rangeRaw : 'month';
+    const span = range === 'day' ? 1 : range === 'week' ? 7 : range === 'year' ? 365 : 30;
+    const since = new Date(Date.now() - (span + 50) * 86_400_000);
+    const sinceKey = addIsoDays(new Date().toISOString().slice(0, 10), -(span + 50));
+    const defs = [
+      ...MARKET_INDICES.map((d) => ({ key: d.key, insCode: d.insCode, nameFa: d.nameFa })),
+      ...USD_MARKET_INDICES.map((d) => ({ key: d.key, insCode: d.insCode, nameFa: d.nameFa })),
+    ];
+    const instruments = await this.prisma.instrument.findMany({
+      where: { insCode: { in: defs.map((d) => d.insCode) }, assetType: AssetType.INDEX },
+      select: { id: true, insCode: true },
+    });
+    const idByIns = new Map(instruments.map((row) => [row.insCode, row.id]));
+    const bars = idByIns.size
+      ? await this.prisma.priceBar.findMany({
+          where: { instrumentId: { in: [...idByIns.values()] }, tradeDate: { gte: since } },
+          orderBy: { tradeDate: 'asc' },
+          select: { instrumentId: true, tradeDate: true, closePrice: true, lastPrice: true },
+        })
+      : [];
+    const byInstrument = new Map<string, Array<{ date: string; value: number }>>();
+    for (const bar of bars) {
+      const value = bar.closePrice ?? bar.lastPrice;
+      if (value == null || !(value > 0)) continue;
+      const list = byInstrument.get(bar.instrumentId) ?? [];
+      list.push({ date: tradeDateKey(bar.tradeDate), value });
+      byInstrument.set(bar.instrumentId, list);
+    }
+    const spots = await this.prisma.spotPriceDaily.findMany({
+      where: { dateKey: { gte: sinceKey } },
+      orderBy: { dateKey: 'asc' },
+      select: { dateKey: true, usdIrr: true, goldGramRial: true },
+    });
+    const series = [
+      ...defs.map((def) => ({
+        key: def.key,
+        nameFa: def.nameFa,
+        points: byInstrument.get(idByIns.get(def.insCode) ?? '') ?? [],
+      })),
+      {
+        key: 'usd',
+        nameFa: 'دلار آزاد',
+        points: spots
+          .filter((row) => row.usdIrr != null && row.usdIrr > 0)
+          .map((row) => ({ date: row.dateKey, value: row.usdIrr as number })),
+      },
+      {
+        key: 'gold',
+        nameFa: 'طلای ۱۸ عیار',
+        points: spots
+          .filter((row) => row.goldGramRial != null && row.goldGramRial > 0)
+          .map((row) => ({ date: row.dateKey, value: row.goldGramRial as number })),
+      },
+    ];
+    const built = buildCompare(range, series);
+    return {
+      range,
+      from: built.from,
+      to: built.to,
+      noteFa:
+        'هر خط، درصد تغییر از ابتدای همین بازه است. قیمت اسمی نشان داده نمی‌شود. مبدأ هر سری آخرین دادهٔ موجود تا ابتدای بازه است.',
+      series: built.series,
+    };
   }
 
   async getMarketIndices(historyDays = 60) {

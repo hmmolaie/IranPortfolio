@@ -10,6 +10,7 @@ import { WebAuthnSettings } from '@/components/WebAuthnSettings';
 import { OnlineUsersPanel } from '@/components/OnlineUsersPanel';
 import { WalletAdminPanel, WalletPanel } from './wallet-panel';
 import { CodalSyncPanel } from './codal-sync-panel';
+import { NewsIngestPanel } from './news-ingest-panel';
 import { formatShamsiDate, formatShamsiDateTime } from '@/lib/shamsi-date';
 
 type ProviderId = 'openrouter' | 'openai' | 'custom';
@@ -45,6 +46,7 @@ type SettingsTab =
   | 'iranMarketApi'
   | 'refreshTimes'
   | 'codalSync'
+  | 'newsIngest'
   | 'telegramAssistant'
   | 'mobileLogin'
   | 'onlineUsers'
@@ -66,6 +68,7 @@ const TABS: { id: SettingsTab; label: string; adminOnly?: boolean }[] = [
   { id: 'iranMarketApi', label: 'API بورس ایران', adminOnly: true },
   { id: 'refreshTimes', label: 'ساعت به‌روزرسانی', adminOnly: true },
   { id: 'codalSync', label: 'به‌روزرسانی اطلاعات از کدال', adminOnly: true },
+  { id: 'newsIngest', label: 'دریافت اخبار از طریق API', adminOnly: true },
   { id: 'telegramAssistant', label: 'دستیار تلگرام', adminOnly: true },
   { id: 'walletAdmin', label: 'تنظیمات کیف پول', adminOnly: true },
   { id: 'mobileLogin', label: 'ورود از طریق موبایل', adminOnly: true },
@@ -2169,6 +2172,8 @@ export default function SettingsPage() {
       )}
 
       {tab === 'codalSync' && isAdmin && <CodalSyncPanel />}
+
+      {tab === 'newsIngest' && isAdmin && <NewsIngestPanel />}
 
       {tab === 'telegramAssistant' && isAdmin && (
         <form onSubmit={saveAssistant} className="card grid max-w-2xl gap-4">

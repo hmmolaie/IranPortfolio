@@ -14,6 +14,7 @@ import { FundsModule } from './funds/funds.module';
 import { MacroModule } from './macro/macro.module';
 import { LessonsModule } from './lessons/lessons.module';
 import { NewsModule } from './news/news.module';
+import { NewsIngestModule } from './news-ingest/news-ingest.module';
 import { PricesModule } from './prices/prices.module';
 import { TelegramModule } from './telegram/telegram.module';
 import { WorldMarketsModule } from './world-markets/world-markets.module';
@@ -44,6 +45,7 @@ import { FundamentalsModule } from './fundamentals/fundamentals.module';
     MacroModule,
     LessonsModule,
     NewsModule,
+    NewsIngestModule,
     PricesModule,
     TelegramModule,
     TelegramAssistantModule,

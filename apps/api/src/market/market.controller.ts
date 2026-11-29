@@ -118,6 +118,12 @@ export class MarketController {
     return this.market.getMarketIndices(days ? Number(days) : 60);
   }
 
+  /** درصد تغییر بازارها از ابتدای بازه؛ برای همهٔ کاربران واردشده */
+  @Get('compare')
+  compare(@Query('range') range?: string) {
+    return this.market.compareMarkets(range);
+  }
+
   @Get('chat')
   getChat(@Req() req: { user: { userId: string } }) {
     return this.market.getChat(req.user.userId);

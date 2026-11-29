@@ -6,7 +6,6 @@ import { formatPct, formatTimes } from '@/components/FinancialStatements';
 import { useRouter } from 'next/navigation';
 import clsx from 'clsx';
 import { WaitingOverlay } from '@/components/WaitingOverlay';
-import { TehranMarketChat } from '@/components/TehranMarketChat';
 import { formatShamsiDateTime } from '@/lib/shamsi-date';
 
 type Quote = {
@@ -128,7 +127,7 @@ type MarketIndex = {
   history: Array<{ tradeDate: string; value: number }>;
 };
 
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 10;
 
 function formatIndexValue(n: number | null | undefined, unit?: 'point' | 'usd') {
   if (n == null || Number.isNaN(n)) return '—';
@@ -209,7 +208,6 @@ export default function MarketPage() {
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [quotesReady, setQuotesReady] = useState(false);
   const [indices, setIndices] = useState<MarketIndex[]>([]);
-  const [q, setQ] = useState('');
   const [assetType, setAssetType] = useState('');
   const [sort, setSort] = useState<SortKey | ''>('');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -233,7 +231,6 @@ export default function MarketPage() {
 
   async function load(
     nextPage = page,
-    query = q,
     type = assetType,
     sortBy = sortRef.current,
     direction = sortDirRef.current,
@@ -242,8 +239,6 @@ export default function MarketPage() {
     const seq = ++requestSeq.current;
     try {
       const params = new URLSearchParams();
-      const text = query.trim();
-      if (text) params.set('q', text);
       if (type) params.set('assetType', type);
       if (sortBy) {
         params.set('sort', sortBy);
@@ -292,15 +287,15 @@ export default function MarketPage() {
   useEffect(() => {
     if (!getToken()) return;
     const timer = window.setTimeout(() => {
-      void load(1, q, assetTypeRef.current).catch((e) => setMsg((e as Error).message));
+      void load(1, assetTypeRef.current).catch((e) => setMsg((e as Error).message));
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [q, filters]);
+  }, [filters]);
 
   function onAssetType(next: string) {
     setAssetType(next);
     setPage(1);
-    void load(1, q, next).catch((e) => setMsg((e as Error).message));
+    void load(1, next).catch((e) => setMsg((e as Error).message));
   }
 
   function toggleSort(column: SortKey) {
@@ -310,7 +305,7 @@ export default function MarketPage() {
     setSort(column);
     setSortDir(nextDir);
     setPage(1);
-    void load(1, q, assetTypeRef.current, column, nextDir).catch((e) => setMsg((e as Error).message));
+    void load(1, assetTypeRef.current, column, nextDir).catch((e) => setMsg((e as Error).message));
   }
 
   async function goToPage(next: number) {
@@ -397,15 +392,7 @@ export default function MarketPage() {
 
       {msg && <p className="text-sm text-navy-800/80">{msg}</p>}
 
-      <TehranMarketChat />
-
       <div className="card flex flex-wrap gap-3">
-        <input
-          className="input max-w-xs"
-          placeholder="جستجوی نماد..."
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-        />
         <select className="input max-w-xs" value={assetType} onChange={(e) => onAssetType(e.target.value)}>
           <option value="">همه دارایی‌ها</option>
           <option value="STOCK">سهام</option>
@@ -420,13 +407,9 @@ export default function MarketPage() {
         )}
       </div>
 
-      <p className="text-xs leading-6 text-navy-800/55">
-        نسبت‌های بنیادی از آخرین صورت مالی آنالیزشدهٔ هر سهم‌اند. اگر نسبتی استخراج نشده باشد «-» دیده می‌شود. در فیلتر
-        همان ستون، «-» فقط ردیف‌های بدون آن نسبت را می‌آورد. جدول به چپ و راست اسکرول می‌شود.
-      </p>
-      <div className="card overflow-x-auto p-0">
+      <div className="card max-h-[34rem] overflow-auto p-0">
         <table className="w-max min-w-full text-sm">
-          <thead className="bg-navy-900 text-white">
+          <thead className="sticky top-0 z-10 bg-navy-900 text-white">
             <tr>
               {COLUMNS.map((column) => (
                 <th key={column.key} className="whitespace-nowrap px-3 py-3 text-start font-medium">
@@ -480,8 +463,8 @@ export default function MarketPage() {
         )}
         {quotesReady && quotes.length === 0 && (
           <p className="p-6 text-sm text-navy-800/60">
-            {q.trim() || assetType || Object.values(filters).some((value) => value.trim())
-              ? 'نمادی با این جستجو پیدا نشد.'
+            {assetType || Object.values(filters).some((value) => value.trim())
+              ? 'نمادی با این فیلتر پیدا نشد.'
               : isAdmin
                 ? 'داده‌ای نیست. دکمه به‌روزرسانی را بزنید.'
                 : 'داده‌ای نیست. مدیر سیستم باید بازار را به‌روزرسانی کند.'}

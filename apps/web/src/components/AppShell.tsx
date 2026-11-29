@@ -20,6 +20,7 @@ const allLinks: Array<{
 }> = [
   { href: '/dashboard', label: 'داشبورد' },
   { href: '/market', label: 'بازار سهام تهران' },
+  { href: '/compare', label: 'مقایسه بازارها' },
   { href: '/options', label: 'بازار اختیار معامله', optionsMarket: true },
   { href: '/portfolios', label: 'سبدها' },
   { href: '/smart-money', label: 'پول هوشمند', page: 'smartMoney' },

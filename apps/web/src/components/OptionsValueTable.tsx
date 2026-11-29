@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { formatNum } from '@/lib/api';
 
@@ -189,6 +189,10 @@ function formatQueue(value: number | null | undefined): string {
 }
 
 const COLUMN_STORE_KEY = 'sabadyar_option_hidden_columns';
+/** صفحهٔ اختیار: ده ردیف در دید، بقیه با اسکرول. فقط همان پنجره رسم می‌شود تا فهرست بلند کند نشود. */
+const VIEW_ROWS = 10;
+const ROW_PX = 64;
+const SCROLL_OVERSCAN = 4;
 
 /** محتوای هر خانهٔ جدول؛ ترتیب ستون‌ها از COLUMNS می‌آید تا پنهان کردن ستون ساده بماند */
 function cellContent(row: OptionsTableRow, key: SortKey): React.ReactNode {
@@ -296,12 +300,14 @@ export function OptionsValueTable({
   compact?: boolean;
 }) {
   const router = useRouter();
-  const pageSize = compact ? 5 : 40;
+  const pageSize = 5;
+  const scrollerRef = useRef<HTMLElement>(null);
   const [draft, setDraft] = useState<OptionFilters>(INITIAL_FILTERS);
   const [applied, setApplied] = useState<OptionFilters>(INITIAL_FILTERS);
   const [sort, setSort] = useState<SortKey>('profit');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [visible, setVisible] = useState(pageSize);
+  const [scrollTop, setScrollTop] = useState(0);
   const [hidden, setHidden] = useState<Set<SortKey>>(new Set());
   const [pickerOpen, setPickerOpen] = useState(false);
 
@@ -376,7 +382,25 @@ export function OptionsValueTable({
     setVisible(pageSize);
   }, [items, applied, sort, sortDir, pageSize]);
 
-  const shown = rows.slice(0, visible);
+  useEffect(() => {
+    scrollerRef.current?.scrollTo({ top: 0 });
+    setScrollTop(0);
+  }, [items, applied, sort, sortDir]);
+
+  const windowStart = compact
+    ? 0
+    : Math.max(0, Math.floor(scrollTop / ROW_PX) - SCROLL_OVERSCAN);
+  const windowEnd = compact
+    ? visible
+    : Math.min(rows.length, Math.ceil(scrollTop / ROW_PX) + VIEW_ROWS + SCROLL_OVERSCAN);
+  const shown = rows.slice(windowStart, windowEnd);
+  const padTop = compact ? 0 : windowStart * ROW_PX;
+  const padBottom = compact ? 0 : Math.max(0, rows.length - windowEnd) * ROW_PX;
+
+  function onTableScroll(event: React.UIEvent<HTMLElement>) {
+    const next = event.currentTarget.scrollTop;
+    setScrollTop((prev) => (Math.floor(prev / ROW_PX) === Math.floor(next / ROW_PX) ? prev : next));
+  }
 
   function toggleSort(column: SortKey) {
     if (sort === column) {
@@ -542,9 +566,13 @@ export function OptionsValueTable({
         </div>
       )}
 
-      <section className="card overflow-x-auto p-0">
+      <section
+        ref={scrollerRef}
+        className={compact ? 'card overflow-x-auto p-0' : 'card max-h-[calc(3.25rem+10*4rem)] overflow-auto p-0'}
+        onScroll={compact ? undefined : onTableScroll}
+      >
         <table className="min-w-full text-sm">
-          <thead className="bg-navy-900 text-white">
+          <thead className="sticky top-0 z-10 bg-navy-900 text-white">
             <tr>
               {columns.map((column) => (
                 <th
@@ -562,10 +590,17 @@ export function OptionsValueTable({
             </tr>
           </thead>
           <tbody>
-            {shown.map((row) => (
+            {padTop > 0 && (
+              <tr aria-hidden style={{ height: padTop }}>
+                <td colSpan={columns.length} style={{ height: padTop, padding: 0, border: 0 }} />
+              </tr>
+            )}
+            {shown.map((row, index) => (
               <tr
                 key={row.id}
-                className="cursor-pointer border-b border-navy-900/5 odd:bg-white even:bg-navy-50/40 hover:bg-gold-400/10"
+                className={`cursor-pointer border-b border-navy-900/5 hover:bg-gold-400/10 ${
+                  (windowStart + index) % 2 === 0 ? 'bg-white' : 'bg-navy-50/40'
+                }${compact ? '' : ' h-16'}`}
                 onClick={() => router.push(`/market/${row.id}`)}
               >
                 {columns.map((column) => (
@@ -584,6 +619,11 @@ export function OptionsValueTable({
                 ))}
               </tr>
             ))}
+            {padBottom > 0 && (
+              <tr aria-hidden style={{ height: padBottom }}>
+                <td colSpan={columns.length} style={{ height: padBottom, padding: 0, border: 0 }} />
+              </tr>
+            )}
           </tbody>
         </table>
         {items && items.length === 0 && (
@@ -594,17 +634,11 @@ export function OptionsValueTable({
         {items && items.length > 0 && rows.length === 0 && (
           <p className="p-6 text-sm text-navy-800/60">نمادی با این فیلتر پیدا نشد.</p>
         )}
-        {shown.length < rows.length && (
+        {compact && shown.length < rows.length && (
           <div className="flex justify-center p-4">
-            {compact ? (
-              <button type="button" className="btn-secondary" onClick={() => setVisible(rows.length)}>
-                نمایش بیشتر ({(rows.length - shown.length).toLocaleString('fa-IR')} ردیف دیگر)
-              </button>
-            ) : (
-              <button type="button" className="btn-secondary" onClick={() => setVisible((count) => count + 40)}>
-                نمایش {Math.min(40, rows.length - shown.length).toLocaleString('fa-IR')} ردیف دیگر
-              </button>
-            )}
+            <button type="button" className="btn-secondary" onClick={() => setVisible(rows.length)}>
+              نمایش بیشتر ({(rows.length - shown.length).toLocaleString('fa-IR')} ردیف دیگر)
+            </button>
           </div>
         )}
         {!items && loading && <p className="p-6 text-sm text-navy-800/60">در حال بارگذاری...</p>}

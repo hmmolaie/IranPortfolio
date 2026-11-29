@@ -650,6 +650,13 @@ model EconomicNewsItem {
   @@index([userId])
 }
 
+/// کلید دریافت خبر از بیرون برای مسیرهای عمومی اخبار ایران و اقتصاد دنیا
+model NewsIngestConfig {
+  id              String   @id @default("default")
+  apiKeyEncrypted String   @default("")
+  updatedAt       DateTime @updatedAt
+}
+
 model AiTrace {
   id        String   @id @default(cuid())
   userId    String?
