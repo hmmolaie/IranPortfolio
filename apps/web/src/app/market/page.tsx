@@ -127,7 +127,7 @@ type MarketIndex = {
   history: Array<{ tradeDate: string; value: number }>;
 };
 
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 5;
 
 function formatIndexValue(n: number | null | undefined, unit?: 'point' | 'usd') {
   if (n == null || Number.isNaN(n)) return '—';
@@ -407,7 +407,7 @@ export default function MarketPage() {
         )}
       </div>
 
-      <div className="card max-h-[34rem] overflow-auto p-0">
+      <div className="card max-h-[calc(6.5rem+5*2.75rem)] overflow-auto p-0">
         <table className="w-max min-w-full text-sm">
           <thead className="sticky top-0 z-10 bg-navy-900 text-white">
             <tr>

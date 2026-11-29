@@ -225,8 +225,8 @@ function formatQueue(value: number | null | undefined): string {
 }
 
 const COLUMN_STORE_KEY = 'sabadyar_option_hidden_columns';
-/** صفحهٔ اختیار: ده ردیف در دید، بقیه با اسکرول. فقط همان پنجره رسم می‌شود تا فهرست بلند کند نشود. */
-const VIEW_ROWS = 10;
+/** صفحهٔ اختیار: پنج ردیف در دید، بقیه با اسکرول. فقط همان پنجره رسم می‌شود تا فهرست بلند کند نشود. */
+const VIEW_ROWS = 5;
 const ROW_PX = 64;
 const SCROLL_OVERSCAN = 4;
 
@@ -632,7 +632,7 @@ export function OptionsValueTable({
 
       <section
         ref={scrollerRef}
-        className={compact ? 'card overflow-x-auto p-0' : 'card max-h-[calc(3.25rem+10*4rem)] overflow-auto p-0'}
+        className={compact ? 'card overflow-x-auto p-0' : 'card max-h-[calc(3.25rem+5*4rem)] overflow-auto p-0'}
         onScroll={compact ? undefined : onTableScroll}
       >
         <table className="w-max min-w-full text-sm">
