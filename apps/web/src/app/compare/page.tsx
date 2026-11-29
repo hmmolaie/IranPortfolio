@@ -80,7 +80,7 @@ function CompareChart({ series }: { series: Series[] }) {
   const plotH = height - top - bottom;
   const xAt = (date: string) => {
     const ratio = t1 === t0 ? 1 : (dayMs(date) - t0) / (t1 - t0);
-    return left + (1 - ratio) * plotW;
+    return left + ratio * plotW;
   };
   const yAt = (pct: number) => top + (1 - (pct - min) / (max - min)) * plotH;
 
