@@ -43,7 +43,7 @@ function parseHolder(row: Record<string, unknown>, fallbackDate: Date): HolderRo
   if (shares == null || percent == null || !(shares >= 0) || !(percent >= 0) || percent > 100) return null;
   const id = text(row.shareHolderID ?? row.shareHolderId ?? row.ShareHolderID);
   return {
-    externalId: /^\d+$/.test(id) ? id : nameKey(nameFa),
+    externalId: /^\d+$/.test(id) && id !== '0' ? id : nameKey(nameFa),
     nameFa,
     shares,
     percent: Math.round(percent * 100) / 100,

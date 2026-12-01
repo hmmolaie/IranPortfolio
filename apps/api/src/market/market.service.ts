@@ -768,7 +768,7 @@ export class MarketService implements OnModuleInit {
     dir?: string;
     filters?: string;
   }) {
-    const take = Math.min(Math.max(params.take ?? 20, 1), 100);
+    const take = Math.min(Math.max(params.take ?? 20, 1), 20000);
     const page = Math.max(params.page ?? 1, 1);
     const skip = (page - 1) * take;
     const sort = QUOTE_SORTS.has(params.sort ?? '') ? (params.sort as QuoteSort) : undefined;

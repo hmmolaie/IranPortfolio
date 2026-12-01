@@ -127,7 +127,7 @@ type MarketIndex = {
   history: Array<{ tradeDate: string; value: number }>;
 };
 
-const PAGE_SIZE = 5;
+const FETCH_ALL = 20000;
 
 function formatIndexValue(n: number | null | undefined, unit?: 'point' | 'usd') {
   if (n == null || Number.isNaN(n)) return '—';
@@ -212,9 +212,7 @@ export default function MarketPage() {
   const [sort, setSort] = useState<SortKey | ''>('');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [filters, setFilters] = useState(EMPTY_FILTERS);
-  const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
   const [msg, setMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -230,7 +228,6 @@ export default function MarketPage() {
   filtersRef.current = filters;
 
   async function load(
-    nextPage = page,
     type = assetType,
     sortBy = sortRef.current,
     direction = sortDirRef.current,
@@ -246,14 +243,12 @@ export default function MarketPage() {
       }
       const active = Object.fromEntries(Object.entries(columnFilters).filter(([, value]) => value.trim()));
       if (Object.keys(active).length) params.set('filters', JSON.stringify(active));
-      params.set('take', String(PAGE_SIZE));
-      params.set('page', String(nextPage));
+      params.set('take', String(FETCH_ALL));
+      params.set('page', '1');
       const data = await api<QuotesPage>(`/market/quotes?${params}`);
       if (seq !== requestSeq.current) return;
       setQuotes(data.items ?? []);
-      setTotal(data.total ?? 0);
-      setTotalPages(data.totalPages ?? 1);
-      setPage(data.page ?? nextPage);
+      setTotal(data.total ?? data.items?.length ?? 0);
       setUpdatedAt(data.updatedAt ?? null);
     } finally {
       if (seq === requestSeq.current) setQuotesReady(true);
@@ -287,15 +282,14 @@ export default function MarketPage() {
   useEffect(() => {
     if (!getToken()) return;
     const timer = window.setTimeout(() => {
-      void load(1, assetTypeRef.current).catch((e) => setMsg((e as Error).message));
+      void load(assetTypeRef.current).catch((e) => setMsg((e as Error).message));
     }, 300);
     return () => window.clearTimeout(timer);
   }, [filters]);
 
   function onAssetType(next: string) {
     setAssetType(next);
-    setPage(1);
-    void load(1, next).catch((e) => setMsg((e as Error).message));
+    void load(next).catch((e) => setMsg((e as Error).message));
   }
 
   function toggleSort(column: SortKey) {
@@ -304,14 +298,7 @@ export default function MarketPage() {
     sortDirRef.current = nextDir;
     setSort(column);
     setSortDir(nextDir);
-    setPage(1);
-    void load(1, assetTypeRef.current, column, nextDir).catch((e) => setMsg((e as Error).message));
-  }
-
-  async function goToPage(next: number) {
-    const clamped = Math.min(Math.max(next, 1), totalPages);
-    setPage(clamped);
-    await load(clamped);
+    void load(assetTypeRef.current, column, nextDir).catch((e) => setMsg((e as Error).message));
   }
 
   async function ingest() {
@@ -330,7 +317,7 @@ export default function MarketPage() {
         setMsg(
           `به‌روزرسانی انجام شد: ${(res.upserted ?? 0).toLocaleString('fa-IR')} ردیف${days}${src}`,
         );
-        await Promise.all([load(1), loadIndices()]);
+        await Promise.all([load(), loadIndices()]);
       }
     } catch (e) {
       const raw = e instanceof Error ? e.message : 'به‌روزرسانی بازار ناموفق بود.';
@@ -407,7 +394,7 @@ export default function MarketPage() {
         )}
       </div>
 
-      <div className="card max-h-[calc(6.5rem+5*2.75rem)] overflow-auto p-0">
+      <div className="card h-[calc(6.5rem_+_5_*_2.75rem)] overflow-auto p-0">
         <table className="w-max min-w-full text-sm">
           <thead className="sticky top-0 z-10 bg-navy-900 text-white">
             <tr>
@@ -476,29 +463,6 @@ export default function MarketPage() {
         )}
       </div>
 
-      {total > PAGE_SIZE && (
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <button
-            type="button"
-            className="btn-secondary !px-3 !py-1.5 text-xs"
-            disabled={page <= 1}
-            onClick={() => goToPage(page - 1)}
-          >
-            قبلی
-          </button>
-          <span className="text-sm text-navy-800/70">
-            صفحه {page.toLocaleString('fa-IR')} از {totalPages.toLocaleString('fa-IR')}
-          </span>
-          <button
-            type="button"
-            className="btn-secondary !px-3 !py-1.5 text-xs"
-            disabled={page >= totalPages}
-            onClick={() => goToPage(page + 1)}
-          >
-            بعدی
-          </button>
-        </div>
-      )}
     </div>
   );
 }

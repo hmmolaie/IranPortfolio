@@ -15,9 +15,11 @@ export class ShareholdersService {
 
   /** همراه اینجست آخرین روز معاملاتی. اگر همین روز تازه خوانده شده باشد دوباره نمی‌رود. */
   async ingestDay(dEven: string, tradeDate: Date) {
+    const collapsed = await this.prisma.majorShareholder.findUnique({ where: { externalId: '0' } });
+    if (collapsed) await this.prisma.majorShareholder.delete({ where: { id: collapsed.id } });
     const prev = await this.prisma.shareholderIngest.findUnique({ where: { id: dEven } });
-    if (prev?.ok) return;
-    if (prev && Date.now() - prev.finishedAt.getTime() < RETRY_GAP_MS) return;
+    if (!collapsed && prev?.ok) return;
+    if (!collapsed && prev && Date.now() - prev.finishedAt.getTime() < RETRY_GAP_MS) return;
     const stocks = await this.prisma.instrument.findMany({
       where: { assetType: AssetType.STOCK, isActive: true, insCode: { not: null } },
       select: { id: true, insCode: true, symbol: true },

@@ -48,7 +48,7 @@ export default function ShareholderPage() {
         «از پرتفوی» سهم ارزش روزِ هر نماد از همهٔ سهم‌های این سهامدار است. نمودار، درصد مالکیت در گزارش‌های ذخیره‌شده است؛ صعود یعنی خریدار و نزول یعنی فروشنده.
       </p>
       {error && <p className="rounded-lg bg-red-50 px-3 py-3 text-sm text-red-800">{error}</p>}
-      <div className="card max-h-[calc(3.25rem+10*2.75rem)] overflow-auto p-0">
+      <div className="card h-[calc(3.25rem_+_10_*_2.75rem)] overflow-auto p-0">
         <table className="w-max min-w-full text-sm">
           <thead className="sticky top-0 z-10 bg-navy-900 text-white">
             <tr>
