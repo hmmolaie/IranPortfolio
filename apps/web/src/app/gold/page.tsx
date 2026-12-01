@@ -231,7 +231,7 @@ export default function GoldPage() {
                     <td className="px-3 py-2.5">{(index + 1).toLocaleString('fa-IR')}</td>
                     <td className="whitespace-nowrap px-3 py-2.5 font-medium">{row.nameFa}</td>
                     <td className="whitespace-nowrap px-3 py-2.5">{row.regionFa}</td>
-                    <td className="whitespace-nowrap px-3 py-2.5" dir="ltr">{formatNum(row.tonnes)}</td>
+                    <td className="whitespace-nowrap px-3 py-2.5" dir="ltr">{formatTon(row.tonnes)}</td>
                     <td className="px-3 py-2.5"><TonSpark values={row.spark} label={row.nameFa} /></td>
                     <td className="whitespace-nowrap px-3 py-2.5">{row.sharePct == null ? '—' : `${formatNum(row.sharePct)}٪`}</td>
                     <td className={clsx('whitespace-nowrap px-3 py-2.5', tone(row.changeTonnes))}>{signedTon(row.changeTonnes)}</td>
@@ -261,7 +261,7 @@ export default function GoldPage() {
                   {data.holders.map((row) => (
                     <tr key={row.key} className="border-b border-navy-900/5 odd:bg-white even:bg-navy-50/40">
                       <td className="whitespace-nowrap px-3 py-2.5 font-medium">{row.nameFa}</td>
-                      <td className="px-3 py-2.5" dir="ltr">{formatNum(row.tonnes)}</td>
+                      <td className="px-3 py-2.5" dir="ltr">{formatTon(row.tonnes)}</td>
                       <td className="px-3 py-2.5"><TonSpark values={row.spark} label={row.nameFa} /></td>
                       <td className={clsx('px-3 py-2.5', tone(row.changeTonnes))}>{signedTon(row.changeTonnes)}</td>
                     </tr>
@@ -306,19 +306,24 @@ function Th({ label, active, dir, onClick }: { label: string; active: boolean; d
   );
 }
 
+function formatTon(value: number): string {
+  return Math.round(value).toLocaleString('fa-IR', { maximumFractionDigits: 0 });
+}
+
 function tonLabel(value: number | null): string {
   if (value == null) return '—';
-  return `${formatNum(value)} تن`;
+  return `${formatTon(value)} تن`;
 }
 
 function signedTon(value: number | null): string {
   if (value == null) return '—';
-  const sign = value > 0 ? '+' : '';
-  return `${sign}${formatNum(value)} تن`;
+  const rounded = Math.round(value);
+  const sign = rounded > 0 ? '+' : '';
+  return `${sign}${rounded.toLocaleString('fa-IR', { maximumFractionDigits: 0 })} تن`;
 }
 
 function tone(value: number | null): string {
-  if (value == null || value === 0) return '';
+  if (value == null || Math.round(value) === 0) return '';
   return value > 0 ? 'text-emerald-700' : 'text-red-700';
 }
 

@@ -1,3 +1,5 @@
+import { gregorianToJalali } from '../market/option-board';
+
 export type GoldRange = 'day' | 'week' | 'month' | 'year';
 
 export type MonthRow = {
@@ -117,7 +119,10 @@ export function buildGoldView(input: {
   const sellers = changes.filter((item) => item.change != null && item.change < 0).sort((a, b) => (a.change ?? 0) - (b.change ?? 0));
   const net = reserveSeries.length >= 2 ? Math.round((reserveSeries[reserveSeries.length - 1].tonnes - reserveSeries[0].tonnes) * 100) / 100 : null;
 
-  const countries = changes.slice(0, 20).map(({ row, spark, change }) => {
+  const countries = changes
+    .filter((item) => reportYearAfter1402(item.row.period))
+    .slice(0, 20)
+    .map(({ row, spark, change }) => {
     const goldUsd = input.priceUsdPerOz != null && input.priceUsdPerOz > 0 ? row.tonnes * 32150.746568627 * input.priceUsdPerOz : null;
     const share =
       goldUsd != null && row.reservesExGoldUsd != null && goldUsd + row.reservesExGoldUsd > 0
@@ -164,6 +169,14 @@ export function buildGoldView(input: {
     holderNoteFa:
       'این جدول موجودی صندوق‌های طلایی است که اونس خود را عمومی منتشر می‌کنند. خرید و فروش اشخاص و شرکت‌هایی مثل برکشایر در گزارش روزانهٔ رایگان نیست.',
   };
+}
+
+/** ماه گزارش روی روز اول همان ماه میلادی به شمسی سنجیده می‌شود؛ ۱۴۰۲ و قبل از آن در جدول نمی‌آید. */
+function reportYearAfter1402(period: string): boolean {
+  const match = /^(\d{4})-(\d{2})$/.exec(period);
+  if (!match) return false;
+  const { jy } = gregorianToJalali(Number(match[1]), Number(match[2]), 1);
+  return jy > 1402;
 }
 
 function dayAxis(range: GoldRange, dateKeys: string[]): string[] {
