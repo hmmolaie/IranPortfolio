@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { ASSET_TYPE_LABELS_FA, AssetType } from '@sabadyar/shared';
-import { api, formatNum, getToken } from '@/lib/api';
+import { api, formatNum, getToken, getUserRole, setUserRole, UserRole } from '@/lib/api';
 import { OptionsTableRow, OptionsValueTable } from '@/components/OptionsValueTable';
 import { CodalNotices } from '@/components/CodalNotices';
 import { FinancialStatements } from '@/components/FinancialStatements';
@@ -94,6 +94,26 @@ type FundHolder = {
   weights?: (number | null)[];
 };
 
+type StockHolder = {
+  id: string;
+  nameFa: string;
+  percent: number;
+  shares: number;
+  changeShares: number | null;
+  spark: number[];
+};
+
+type CompanyProfile = {
+  applicable: boolean;
+  activityFa: string | null;
+  summaryFa: string | null;
+  companyNameFa: string | null;
+  sourceFa: string | null;
+  fetchedAt: string | null;
+  ok: boolean;
+  messageFa: string | null;
+};
+
 /** در ساعت بازار، صف و قیمت اختیارها هر دقیقه دوباره خوانده می‌شود. */
 const LIVE_REFRESH_MS = 60_000;
 
@@ -104,6 +124,16 @@ const UNIT_FA: Record<QuoteKind, string> = {
   point: 'واحد',
   usd: 'دلار',
 };
+
+function holderMove(change: number | null): string {
+  if (change == null || change === 0) return 'بدون تغییر';
+  return change > 0 ? `خرید ${formatNum(change)}` : `فروش ${formatNum(Math.abs(change))}`;
+}
+
+function holderTone(change: number | null): string {
+  if (change == null || change === 0) return 'text-navy-800/55';
+  return change > 0 ? 'text-emerald-700' : 'text-red-700';
+}
 
 function quoteKind(inst: Instrument): QuoteKind {
   if (inst.assetType !== 'INDEX') return 'rial';
@@ -360,6 +390,10 @@ export default function MarketInstrumentPage() {
   const [optionPack, setOptionPack] = useState<UnderlyingOptions | null>(null);
   const [liveOptions, setLiveOptions] = useState<LiveOptions | null>(null);
   const [fundHolders, setFundHolders] = useState<FundHolder[]>([]);
+  const [profile, setProfile] = useState<CompanyProfile | null>(null);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [holders, setHolders] = useState<StockHolder[]>([]);
 
   useEffect(() => {
     if (!getToken()) {
@@ -381,6 +415,19 @@ export default function MarketInstrumentPage() {
     api<{ items: FundHolder[] }>(`/market/instruments/${id}/funds`)
       .then((data) => setFundHolders(data.items))
       .catch(() => setFundHolders([]));
+    api<{ items: StockHolder[] }>(`/market/instruments/${id}/shareholders`)
+      .then((data) => setHolders(data.items))
+      .catch(() => setHolders([]));
+    api<CompanyProfile>(`/market/instruments/${id}/profile`)
+      .then(setProfile)
+      .catch(() => setProfile(null));
+    api<{ role?: UserRole }>('/users/me')
+      .then((user) => {
+        const admin = user.role === 'ADMIN' || getUserRole() === 'ADMIN';
+        if (user.role) setUserRole(user.role);
+        setIsAdmin(admin);
+      })
+      .catch(() => setIsAdmin(getUserRole() === 'ADMIN'));
   }, [id, router]);
 
   useEffect(() => {
@@ -508,6 +555,50 @@ export default function MarketInstrumentPage() {
           </p>
         )}
       </div>
+
+      {profile?.applicable && (
+        <section className="card space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-navy-900">فعالیت شرکت</h2>
+            {isAdmin && (
+              <button
+                type="button"
+                className="btn-secondary !px-3 !py-1.5 text-xs"
+                disabled={profileBusy}
+                onClick={() => {
+                  setProfileBusy(true);
+                  api<CompanyProfile>(`/market/instruments/${id}/profile/refresh`, { method: 'POST' })
+                    .then(setProfile)
+                    .catch((e) =>
+                      setProfile((prev) =>
+                        prev
+                          ? { ...prev, ok: false, messageFa: (e as Error).message || 'به‌روزرسانی ناموفق بود.' }
+                          : prev,
+                      ),
+                    )
+                    .finally(() => setProfileBusy(false));
+                }}
+              >
+                {profileBusy ? 'در حال به‌روزرسانی...' : 'به‌روزرسانی اطلاعات شرکت'}
+              </button>
+            )}
+          </div>
+          {profile.activityFa && (
+            <p className="text-sm leading-7 text-navy-900">
+              <span className="text-navy-800/55">زمینهٔ فعالیت: </span>
+              {profile.activityFa}
+            </p>
+          )}
+          {profile.summaryFa && <p className="text-sm leading-7 text-navy-900">{profile.summaryFa}</p>}
+          {!profile.ok && <p className="text-sm leading-7 text-red-800">{profile.messageFa}</p>}
+          {profile.fetchedAt && (
+            <p className="text-xs text-navy-800/45">
+              {profile.sourceFa ? `${profile.sourceFa}. ` : ''}
+              خوانده‌شده در {formatShamsiDate(profile.fetchedAt)}
+            </p>
+          )}
+        </section>
+      )}
 
       <div className="bg-transparent">
         <InteractiveChart
@@ -775,6 +866,43 @@ export default function MarketInstrumentPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+        </section>
+      )}
+
+      {inst.assetType === 'STOCK' && (
+        <section className="space-y-2">
+          <h2 className="text-base font-bold text-navy-900">سهامداران عمده</h2>
+          <div className="card overflow-auto p-0">
+            <table className="w-max min-w-full text-sm">
+              <thead className="bg-navy-900 text-white">
+                <tr>
+                  <th className="px-3 py-3 text-start">سهامدار</th>
+                  <th className="px-3 py-3 text-start">درصد</th>
+                  <th className="px-3 py-3 text-start">تعداد سهم</th>
+                  <th className="px-3 py-3 text-start">آخرین تغییر</th>
+                  <th className="px-3 py-3 text-start">روند</th>
+                </tr>
+              </thead>
+              <tbody>
+                {holders.map((row) => (
+                  <tr key={row.id} className="border-b border-navy-900/5 odd:bg-white even:bg-navy-50/40">
+                    <td className="whitespace-nowrap px-3 py-2.5 font-medium">
+                      <Link href={`/shareholders/${row.id}`} className="hover:underline">{row.nameFa}</Link>
+                    </td>
+                    <td className="px-3 py-2.5">{formatNum(row.percent)}٪</td>
+                    <td className="px-3 py-2.5" dir="ltr">{formatNum(row.shares)}</td>
+                    <td className={`px-3 py-2.5 ${holderTone(row.changeShares)}`}>{holderMove(row.changeShares)}</td>
+                    <td className="px-3 py-2.5">
+                      <WeightSparkline weights={row.spark} label={row.nameFa} caption="مالکیت" />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {holders.length === 0 && (
+              <p className="p-6 text-sm text-navy-800/60">سهامداران عمده هنوز در به‌روزرسانی بازار ذخیره نشده‌اند.</p>
+            )}
           </div>
         </section>
       )}

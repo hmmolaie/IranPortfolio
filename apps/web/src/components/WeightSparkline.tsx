@@ -11,7 +11,15 @@ const pct = (n: number) => `${n.toLocaleString('fa-IR', { maximumFractionDigits:
  * نمودار روند کوچک وزن یک نماد در سبد صندوق در ماه‌ها. مثل ستون‌های جدول راست‌به‌چپ، زمان از راست
  * به چپ جلو می‌رود (ماه اول راست، آخرین ماه چپ). ماه بدون داده جا می‌ماند و خط از رویش رد می‌شود.
  */
-export function WeightSparkline({ weights, label }: { weights: (number | null)[]; label: string }) {
+export function WeightSparkline({
+  weights,
+  label,
+  caption = 'ماهانه',
+}: {
+  weights: (number | null)[];
+  label: string;
+  caption?: string;
+}) {
   const known = weights
     .map((w, i) => ({ w, i }))
     .filter((x): x is { w: number; i: number } => x.w != null);
@@ -42,7 +50,7 @@ export function WeightSparkline({ weights, label }: { weights: (number | null)[]
       aria-label={`روند ${label}: ${trendFa}`}
       className="mx-auto block overflow-visible"
     >
-      <title>{`روند ماهانه: ${trendFa} (${pct(first)} تا ${pct(last.w)})`}</title>
+      <title>{`روند ${caption}: ${trendFa} (${pct(first)} تا ${pct(last.w)})`}</title>
       <path d={area} fill={`rgba(${INK},0.1)`} />
       <path
         d={line}

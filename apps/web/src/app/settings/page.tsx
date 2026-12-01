@@ -242,6 +242,8 @@ export default function SettingsPage() {
     spotIntervalHours: 1,
     codalHour: 1,
     codalMinute: 0,
+    goldHour: 6,
+    goldMinute: 10,
   });
   const [refreshTimeBusy, setRefreshTimeBusy] = useState(false);
   const [refreshTimeFeedback, setRefreshTimeFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -319,6 +321,10 @@ export default function SettingsPage() {
       codalHour?: number;
       codalMinute?: number;
     }>('/news/schedule');
+    const gold = await api<{ goldHour?: number; goldMinute?: number }>('/gold-market/schedule').catch(() => ({
+      goldHour: 6,
+      goldMinute: 10,
+    }));
     setRefreshTimes({
       iranNewsHour: cfg.iranNewsHour ?? 8,
       iranNewsMinute: cfg.iranNewsMinute ?? 0,
@@ -329,6 +335,8 @@ export default function SettingsPage() {
       spotIntervalHours: cfg.spotIntervalHours ?? 1,
       codalHour: cfg.codalHour ?? 1,
       codalMinute: cfg.codalMinute ?? 0,
+      goldHour: gold.goldHour ?? 6,
+      goldMinute: gold.goldMinute ?? 10,
     });
   }
 
@@ -630,6 +638,7 @@ export default function SettingsPage() {
     setRefreshTimeBusy(true);
     setRefreshTimeFeedback(null);
     try {
+      const { goldHour, goldMinute, ...rest } = refreshTimes;
       const saved = await api<{
         iranNewsHour: number;
         iranNewsMinute: number;
@@ -642,9 +651,13 @@ export default function SettingsPage() {
         codalMinute: number;
       }>('/news/schedule', {
         method: 'PUT',
-        body: JSON.stringify(refreshTimes),
+        body: JSON.stringify(rest),
       });
-      setRefreshTimes(saved);
+      const gold = await api<{ goldHour: number; goldMinute: number }>('/gold-market/schedule', {
+        method: 'PUT',
+        body: JSON.stringify({ goldHour, goldMinute }),
+      });
+      setRefreshTimes({ ...saved, goldHour: gold.goldHour, goldMinute: gold.goldMinute });
       const text = 'ساعت‌های به‌روزرسانی ذخیره شد.';
       setRefreshTimeFeedback({ ok: true, text });
       toast.success(text);
@@ -2131,6 +2144,23 @@ export default function SettingsPage() {
             />
             <p className="mt-1 text-xs leading-6 text-navy-800/55">
               روزی یک‌بار صورت‌های مالی تازهٔ کدال دانلود و آنالیز می‌شود؛ بازهٔ تاریخ در تب «به‌روزرسانی اطلاعات از کدال» است.
+            </p>
+          </div>
+          <div>
+            <label className="label">ساعت بازار طلای جهانی</label>
+            <input
+              className="input max-w-[10rem]"
+              type="time"
+              dir="ltr"
+              value={clockValue(refreshTimes.goldHour, refreshTimes.goldMinute)}
+              onChange={(e) => {
+                const [h, m] = e.target.value.split(':').map(Number);
+                if (!Number.isInteger(h) || !Number.isInteger(m)) return;
+                setRefreshTimes({ ...refreshTimes, goldHour: h, goldMinute: m });
+              }}
+            />
+            <p className="mt-1 text-xs leading-6 text-navy-800/55">
+              روزی یک‌بار ذخایر صندوق بین‌المللی پول و موجودی صندوق‌های طلا خوانده می‌شود و پیش‌بینی هر چهار مقیاس پرسیده می‌شود.
             </p>
           </div>
           <div>

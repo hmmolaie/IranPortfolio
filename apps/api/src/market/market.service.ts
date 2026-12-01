@@ -8,6 +8,7 @@ import {
 } from '../fundamentals/fundamental-views';
 import { PrismaService } from '../prisma/prisma.service';
 import { LlmService } from '../llm/llm.service';
+import { ShareholdersService } from './shareholders.service';
 import { AiQuotaExceededException, AiUsageService } from '../ai-usage/ai-usage.service';
 import {
   foldFa,
@@ -403,6 +404,7 @@ export class MarketService implements OnModuleInit {
     private readonly prisma: PrismaService,
     private readonly llm: LlmService,
     private readonly aiUsage: AiUsageService,
+    private readonly shareholders: ShareholdersService,
   ) {}
 
   onModuleInit() {
@@ -2181,6 +2183,11 @@ export class MarketService implements OnModuleInit {
       upserted += await this.saveOptions(tradeDate);
       if (source.startsWith('cdn.') || source.startsWith('webgw.') || source.startsWith('brsapi.')) {
         await this.enrichEpsPe(80, tradeDate);
+      }
+      try {
+        await this.shareholders.ingestDay(dEven, tradeDate);
+      } catch (e) {
+        this.logger.warn(`سهامداران عمده: ${(e as Error).message.slice(0, 180)}`);
       }
     }
 

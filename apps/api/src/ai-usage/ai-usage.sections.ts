@@ -58,6 +58,7 @@ const SECTION_LABELS: Record<string, string> = {
   transcription: 'رونویسی صدا',
   llm_test: 'تست اتصال مدل',
   personal_digest: 'خبرنامهٔ شخصی تلگرام',
+  gold_market_forecast: 'پیش‌بینی بازار طلای جهانی',
 };
 
 /** کارهایی که خود سرور بدون درخواست یک کاربر انجام می‌دهد. در سوابق به‌جای نام کاربر «سیستم» می‌آید. */
@@ -74,6 +75,7 @@ export const SYSTEM_HISTORY_PURPOSES = new Set([
   'tts',
   'portfolio_stock_screen',
   'personal_digest',
+  'gold_market_forecast',
 ]);
 
 export function sectionKey(purpose: string): string {

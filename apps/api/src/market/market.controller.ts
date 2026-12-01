@@ -16,6 +16,8 @@ import { AssetType } from '@prisma/client';
 import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { MarketService } from './market.service';
 import { CodalService } from './codal.service';
+import { CompanyProfileService } from './company-profile.service';
+import { ShareholdersService } from './shareholders.service';
 import { UsersService } from '../users/users.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminGuard } from '../auth/admin.guard';
@@ -52,6 +54,8 @@ export class MarketController {
     private readonly market: MarketService,
     private readonly users: UsersService,
     private readonly codal: CodalService,
+    private readonly profiles: CompanyProfileService,
+    private readonly shareholders: ShareholdersService,
   ) {}
 
   @Get('quotes')
@@ -161,6 +165,32 @@ export class MarketController {
     const data = await this.market.getFundHolders(id);
     if (!data) throw new NotFoundException('نماد یافت نشد');
     return data;
+  }
+
+  @Get('shareholders')
+  shareholdersList() {
+    return this.shareholders.list();
+  }
+
+  @Get('shareholders/:id')
+  shareholder(@Param('id') id: string) {
+    return this.shareholders.holder(id);
+  }
+
+  @Get('instruments/:id/shareholders')
+  instrumentShareholders(@Param('id') id: string) {
+    return this.shareholders.forInstrument(id);
+  }
+
+  @Get('instruments/:id/profile')
+  profile(@Param('id') id: string) {
+    return this.profiles.get(id);
+  }
+
+  @Post('instruments/:id/profile/refresh')
+  @UseGuards(AdminGuard)
+  refreshProfile(@Param('id') id: string) {
+    return this.profiles.refresh(id);
   }
 
   @Get('instruments/:id/codal')

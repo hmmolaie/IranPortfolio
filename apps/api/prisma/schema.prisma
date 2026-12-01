@@ -340,9 +340,72 @@ model Instrument {
   priceBars     PriceBar[]
   snapshotItems SnapshotItem[]
   financialStatements FinancialStatement[]
+  profile       InstrumentProfile?
+  shareholderHoldings ShareholderHolding[]
 
   @@unique([symbol, assetType])
   @@index([assetType])
+}
+
+/// معرفی شرکت: یک‌بار از ناشر کدال خوانده می‌شود و تا درخواست ادمین دوباره گرفته نمی‌شود
+model InstrumentProfile {
+  id             String   @id @default(cuid())
+  instrumentId   String   @unique
+  /// صنعت و زیرصنعت
+  activityFa     String   @default("")
+  /// موضوع فعالیت، کوتاه‌شده
+  summaryFa      String   @default("")
+  companyNameFa  String   @default("")
+  sourceFa       String   @default("")
+  ok             Boolean  @default(false)
+  message        String   @default("")
+  fetchedAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Cascade)
+}
+
+/// شخص یا شرکتی که در فهرست سهامداران عمدهٔ بورس تهران آمده
+model MajorShareholder {
+  id         String   @id @default(cuid())
+  /// شناسهٔ سهامدار در بورس تهران؛ اگر نباشد از نام ساخته می‌شود
+  externalId String   @unique
+  nameFa     String
+  updatedAt  DateTime @updatedAt
+
+  holdings ShareholderHolding[]
+}
+
+/// درصد مالکیت یک سهامدار عمده در یک سهم، در یک روز گزارش
+model ShareholderHolding {
+  id             String   @id @default(cuid())
+  shareholderId  String
+  instrumentId   String
+  tradeDate      DateTime
+  shares         Float
+  /// درصد از کل سهم
+  percent        Float
+  /// تغییر تعداد سهم نسبت به گزارش قبل. مثبت یعنی خرید
+  changeShares   Float?
+  createdAt      DateTime @default(now())
+
+  shareholder MajorShareholder @relation(fields: [shareholderId], references: [id], onDelete: Cascade)
+  instrument  Instrument       @relation(fields: [instrumentId], references: [id], onDelete: Cascade)
+
+  @@unique([shareholderId, instrumentId, tradeDate])
+  @@index([instrumentId, tradeDate])
+  @@index([shareholderId, tradeDate])
+}
+
+/// آخرین تلاش خواندن سهامداران برای یک روز معاملاتی، تا تکرار ۱۵دقیقه‌ای بازار دوباره همه را نگیرد
+model ShareholderIngest {
+  /// روز معاملاتی، مثل 20261130
+  id          String   @id
+  ok          Boolean  @default(false)
+  saved       Int      @default(0)
+  failed      Int      @default(0)
+  message     String   @default("")
+  finishedAt  DateTime @default(now())
 }
 
 model PriceBar {
@@ -1238,4 +1301,86 @@ model CodalStatementSync {
   tsetmcCodalBaseUrl String @default("https://cdn.tsetmc.com/api/Codal")
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
+}
+
+/// ساعت جمع‌آوری بازار طلای جهانی. جدا از زمان‌بندی بقیه تا نبودنش آن کارها را نبندد.
+model GoldMarketConfig {
+  id         String   @id @default("default")
+  goldHour   Int      @default(6)
+  goldMinute Int      @default(10)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+/// ذخیرهٔ رسمی طلای هر کشور در یک ماه، به تن، از قالب نقدینگی بین‌المللی صندوق بین‌المللی پول
+model GoldReserveMonth {
+  id                 String   @id @default(cuid())
+  countryCode        String
+  countryFa          String
+  regionFa           String
+  /// ماه گزارش، مثل 2026-09
+  period             String
+  tonnes             Float
+  /// ذخایر ارزی بدون طلا، به دلار
+  reservesExGoldUsd  Float?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@unique([countryCode, period])
+  @@index([period])
+}
+
+/// عکس روزانه از آخرین ماه گزارش‌شدهٔ هر کشور
+model GoldCountryDay {
+  id                String @id @default(cuid())
+  dateKey           String
+  countryCode       String
+  tonnes            Float
+  sharePct          Float?
+  reservesExGoldUsd Float?
+  /// آخرین ماهی که این کشور به صندوق گزارش داده
+  reportedPeriod    String
+  createdAt         DateTime @default(now())
+
+  @@unique([dateKey, countryCode])
+  @@index([countryCode, dateKey])
+}
+
+/// نتیجهٔ جمع‌آوری روزانهٔ بازار طلای جهانی
+model GoldMarketDay {
+  id             String   @id @default(cuid())
+  dateKey        String   @unique
+  /// قیمت یکسان اونس برای محاسبهٔ سهم طلا؛ ارزش دفتری بانک‌ها نیست
+  priceUsdPerOz  Float?
+  worldTonnes    Float?
+  reporterCount  Int      @default(0)
+  ok             Boolean  @default(false)
+  message        String   @default("")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+/// موجودی روزانهٔ صندوق‌های طلایی که فایل عمومی اونس دارند
+model GoldEtfDay {
+  id        String   @id @default(cuid())
+  dateKey   String
+  holderKey String
+  nameFa    String
+  tonnes    Float
+  createdAt DateTime @default(now())
+
+  @@unique([dateKey, holderKey])
+  @@index([holderKey, dateKey])
+}
+
+/// پیش‌بینی روزانهٔ مدل برای هر مقیاس
+model GoldForecast {
+  id        String   @id @default(cuid())
+  dateKey   String
+  /// day | week | month | year
+  scale     String
+  textFa    String
+  createdAt DateTime @default(now())
+
+  @@unique([dateKey, scale])
 }

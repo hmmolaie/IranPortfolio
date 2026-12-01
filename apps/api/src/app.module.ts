@@ -28,6 +28,7 @@ import { TradeFeesModule } from './trade-fees/trade-fees.module';
 import { AiUsageModule } from './ai-usage/ai-usage.module';
 import { PersonalDigestModule } from './personal-digest/personal-digest.module';
 import { FundamentalsModule } from './fundamentals/fundamentals.module';
+import { GoldMarketModule } from './gold-market/gold-market.module';
 
 @Module({
   imports: [
@@ -59,6 +60,7 @@ import { FundamentalsModule } from './fundamentals/fundamentals.module';
     AiUsageModule,
     PersonalDigestModule,
     FundamentalsModule,
+    GoldMarketModule,
   ],
   controllers: [HealthController],
 })

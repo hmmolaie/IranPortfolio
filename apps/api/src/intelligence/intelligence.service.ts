@@ -233,7 +233,7 @@ export class IntelligenceService {
 
   async dataHealth() {
     const today = tehranDateKey();
-    const [prices, spots, macros, news, funds, world, marketIngest] = await Promise.all([
+    const [prices, spots, macros, news, funds, world, marketIngest, goldDay] = await Promise.all([
       this.prisma.priceBar.aggregate({ _count: true, _max: { tradeDate: true } }),
       this.prisma.spotPriceDaily.aggregate({ _count: true, _max: { dateKey: true } }),
       this.prisma.macroSnapshot.aggregate({ _count: true, _max: { asOfDate: true } }),
@@ -241,6 +241,7 @@ export class IntelligenceService {
       this.prisma.fundReport.aggregate({ _count: true, _max: { createdAt: true } }),
       this.prisma.worldMarketRefresh.aggregate({ _count: true, _max: { dateKey: true } }),
       this.prisma.marketIngestStatus.findUnique({ where: { id: 'latest' } }),
+      this.prisma.goldMarketDay.findFirst({ orderBy: { dateKey: 'desc' } }).catch(() => null),
     ]);
     const [statementCount, lastStatement, codalSync] = await Promise.all([
       this.prisma.financialStatement.count({ where: { analysisStatus: 'done' } }),
@@ -278,6 +279,7 @@ export class IntelligenceService {
         row('اخبار', news._count, news._max.newsDateKey ?? null),
         row('گزارش صندوق', funds._count, funds._max.createdAt ? funds._max.createdAt.toISOString().slice(0, 10) : null),
         row('اقتصاد دنیا', world._count, world._max.dateKey ?? null),
+        goldHealthRow(goldDay),
         statementsRow(statementCount, lastStatement, codalSync),
       ],
     };
@@ -450,6 +452,18 @@ function builtTargetFromSnapshots(snapshots: Array<{ meta: unknown }>): Record<C
 function asLevel(value: string | null | undefined): Level | null {
   if (value && LEVELS.has(value)) return value as Level;
   return null;
+}
+
+function goldHealthRow(day: { dateKey: string; ok: boolean; message: string; reporterCount: number } | null) {
+  if (!day) return { nameFa: 'بازار طلای جهانی', count: 0, last: null, status: 'empty' as const, errorFa: null };
+  const status = day.ok ? 'ok' : 'error';
+  return {
+    nameFa: 'بازار طلای جهانی',
+    count: day.reporterCount,
+    last: day.dateKey,
+    status: day.dateKey >= shiftDate(tehranDateKey(), -3) || !day.ok ? status : ('warn' as const),
+    errorFa: day.ok ? null : day.message.slice(0, 300) || 'آخرین جمع‌آوری طلا ناموفق بود.',
+  };
 }
 
 function shiftDate(dateKey: string, days: number) {
