@@ -1,5 +1,5 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { AssetType } from '@prisma/client';
+import { AssetType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { fetchMajorHolders } from './shareholders-fetch';
 
@@ -74,21 +74,30 @@ export class ShareholdersService {
 
   async list() {
     const latest = await this.latestRows();
-    const byHolder = new Map<string, { id: string; nameFa: string; stockCount: number; buyerCount: number; sellerCount: number }>();
+    const prices = await this.latestPrices([...new Set(latest.map((row) => row.instrumentId))]);
+    const byHolder = new Map<string, { id: string; nameFa: string; stockCount: number; totalRial: number }>();
     for (const row of latest) {
       const current = byHolder.get(row.shareholderId) ?? {
         id: row.shareholderId,
         nameFa: row.nameFa,
         stockCount: 0,
-        buyerCount: 0,
-        sellerCount: 0,
+        totalRial: 0,
       };
       current.stockCount += 1;
-      if ((row.changeShares ?? 0) > 0) current.buyerCount += 1;
-      if ((row.changeShares ?? 0) < 0) current.sellerCount += 1;
+      const price = prices.get(row.instrumentId);
+      if (price != null && price > 0 && row.shares > 0) current.totalRial += row.shares * price;
       byHolder.set(row.shareholderId, current);
     }
-    const items = [...byHolder.values()].sort((a, b) => b.stockCount - a.stockCount || a.nameFa.localeCompare(b.nameFa, 'fa'));
+    const ranked = [...byHolder.values()].sort(
+      (a, b) => b.totalRial - a.totalRial || b.stockCount - a.stockCount || a.nameFa.localeCompare(b.nameFa, 'fa'),
+    );
+    const items = ranked.map((row, index) => ({
+      id: row.id,
+      nameFa: row.nameFa,
+      rank: index + 1,
+      stockCount: row.stockCount,
+      hemmat: row.totalRial / 1e12,
+    }));
     return { items };
   }
 
@@ -106,22 +115,54 @@ export class ShareholdersService {
       list.push(row);
       grouped.set(row.instrumentId, list);
     }
-    const stocks = [...grouped.values()]
-      .map((list) => {
-        const last = list[list.length - 1];
-        return {
-          instrumentId: last.instrument.id,
-          symbol: last.instrument.symbol,
-          nameFa: last.instrument.nameFa,
-          percent: last.percent,
-          shares: last.shares,
-          changeShares: last.changeShares,
-          tradeDate: last.tradeDate.toISOString(),
-          spark: list.slice(-SPARK_POINTS).map((row) => row.percent),
-        };
-      })
-      .sort((a, b) => b.percent - a.percent);
+    const latest = [...grouped.values()].map((list) => {
+      const last = list[list.length - 1];
+      return {
+        instrumentId: last.instrument.id,
+        symbol: last.instrument.symbol,
+        nameFa: last.instrument.nameFa,
+        percent: last.percent,
+        shares: last.shares,
+        changeShares: last.changeShares,
+        tradeDate: last.tradeDate.toISOString(),
+        spark: list.slice(-SPARK_POINTS).map((row) => row.percent),
+      };
+    });
+    const weights = await this.portfolioWeights(latest);
+    const stocks = latest
+      .map((stock, index) => ({ ...stock, portfolioPct: weights[index] ?? 0 }))
+      .sort((a, b) => b.portfolioPct - a.portfolioPct || b.percent - a.percent);
     return { id: holder.id, nameFa: holder.nameFa, stocks };
+  }
+
+  /** سهم هر نماد از ارزش روزِ همهٔ سهم‌های همین سهامدار. اگر قیمت نباشد، از تعداد سهم. */
+  private async portfolioWeights(stocks: Array<{ instrumentId: string; shares: number }>) {
+    const prices = await this.latestPrices(stocks.map((stock) => stock.instrumentId));
+    const values = stocks.map((stock) => {
+      const price = prices.get(stock.instrumentId);
+      return price != null && price > 0 && stock.shares > 0 ? stock.shares * price : 0;
+    });
+    let total = values.reduce((sum, value) => sum + value, 0);
+    const basis = total > 0 ? values : stocks.map((stock) => (stock.shares > 0 ? stock.shares : 0));
+    if (total <= 0) total = basis.reduce((sum, value) => sum + value, 0);
+    if (total <= 0) return stocks.map(() => 0);
+    return basis.map((value) => Math.round((value / total) * 10000) / 100);
+  }
+
+  private async latestPrices(ids: string[]) {
+    const out = new Map<string, number>();
+    if (!ids.length) return out;
+    const rows = await this.prisma.$queryRaw<Array<{ instrumentId: string; price: number | null }>>`
+      SELECT DISTINCT ON ("instrumentId") "instrumentId",
+             COALESCE("lastPrice", "closePrice") AS price
+      FROM "PriceBar"
+      WHERE "instrumentId" IN (${Prisma.join(ids)})
+      ORDER BY "instrumentId", "tradeDate" DESC
+    `;
+    for (const row of rows) {
+      if (row.price != null && row.price > 0) out.set(row.instrumentId, row.price);
+    }
+    return out;
   }
 
   private async saveHolders(instrumentId: string, holders: Awaited<ReturnType<typeof fetchMajorHolders>>) {
@@ -162,13 +203,13 @@ export class ShareholdersService {
   /** آخرین گزارش هر زوج سهامدار و سهم */
   private latestRows() {
     return this.prisma.$queryRaw<
-      Array<{ shareholderId: string; nameFa: string; instrumentId: string; percent: number; changeShares: number | null }>
+      Array<{ shareholderId: string; nameFa: string; instrumentId: string; percent: number; shares: number; changeShares: number | null }>
     >`
       SELECT s.id AS "shareholderId", s."nameFa" AS "nameFa", h."instrumentId" AS "instrumentId",
-             h.percent AS percent, h."changeShares" AS "changeShares"
+             h.percent AS percent, h.shares AS shares, h."changeShares" AS "changeShares"
       FROM (
         SELECT DISTINCT ON ("shareholderId", "instrumentId")
-               "shareholderId", "instrumentId", percent, "changeShares"
+               "shareholderId", "instrumentId", percent, shares, "changeShares"
         FROM "ShareholderHolding"
         ORDER BY "shareholderId", "instrumentId", "tradeDate" DESC
       ) h

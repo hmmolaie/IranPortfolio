@@ -199,7 +199,7 @@ function parseQuoteFilters(raw?: string): QuoteFilters {
   const out: QuoteFilters = {};
   for (const [key, value] of Object.entries(parsed)) {
     if (!QUOTE_SORTS.has(key) || typeof value !== 'string') continue;
-    const text = value.trim().slice(0, 40);
+    const text = value.trim().slice(0, 80);
     if (text) out[key as QuoteSort] = text;
   }
   return out;
@@ -217,14 +217,30 @@ function foldQuoteText(text: string): string {
   return text.replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
-/** فیلتر عددی روی همان رقمی که جدول نشان می‌دهد؛ «-» یعنی مقدار ندارد */
+/** فیلتر عددی روی همان رقمی که جدول نشان می‌دهد. «۵» یعنی برابر، «>5 and <=6» یعنی هر دو شرط. «-» یعنی مقدار ندارد. */
 function matchNumericFilter(value: number | null | undefined, raw: string, digits: number): boolean {
-  const text = latinFilterDigits(raw);
+  const text = latinFilterDigits(raw).replace(/٫/g, '.').replace(/\s+/g, ' ').trim();
   if (!text) return true;
   if (text === '-') return value == null || Number.isNaN(value);
-  if (value == null || Number.isNaN(value)) return false;
-  const shown = Number(value.toFixed(digits)).toString();
-  return shown.includes(text);
+  const parts = text.split(/\s*(?:and|و)\s*/i).filter((part) => part.trim());
+  if (!parts.length) return true;
+  const shown = value == null || Number.isNaN(value) ? null : Number(value.toFixed(digits));
+  for (const part of parts) {
+    const clause = part.trim().match(/^(>=|<=|>|<|=)?\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*$/);
+    if (!clause) {
+      if (/^(>=|<=|>|<)?\s*$/.test(part.trim())) continue;
+      return false;
+    }
+    if (shown == null) return false;
+    const target = Number(clause[2]);
+    const op = clause[1] || '=';
+    if (op === '>' && !(shown > target)) return false;
+    if (op === '>=' && !(shown >= target)) return false;
+    if (op === '<' && !(shown < target)) return false;
+    if (op === '<=' && !(shown <= target)) return false;
+    if (op === '=' && shown !== target) return false;
+  }
+  return true;
 }
 
 function matchTextFilter(value: string, raw: string): boolean {

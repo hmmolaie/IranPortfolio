@@ -424,10 +424,14 @@ export default function MarketPage() {
               {COLUMNS.map((column) => (
                 <th key={column.key} className="px-2 py-2 text-start font-normal">
                   <input
-                    className="input !w-28 !px-2 !py-1 text-xs text-navy-900 placeholder:text-navy-800/40"
-                    dir="ltr"
+                    className={clsx(
+                      'input !px-2 !py-1 text-xs text-navy-900 placeholder:text-navy-800/40',
+                      column.kind === 'text' ? '!w-28 text-right' : '!w-36',
+                    )}
+                    dir={column.kind === 'text' ? 'rtl' : 'ltr'}
                     aria-label={`فیلتر ${column.label}`}
-                    placeholder="فیلتر"
+                    placeholder={column.kind === 'text' ? 'فیلتر' : '>5 and <=6'}
+                    title={column.kind === 'text' ? 'بخشی از متن' : 'عدد دقیق، یا > و >= و < و <= با and'}
                     value={filters[column.key]}
                     onChange={(e) => setFilters((prev) => ({ ...prev, [column.key]: e.target.value }))}
                   />

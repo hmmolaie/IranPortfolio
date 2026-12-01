@@ -11,7 +11,7 @@ type StockRow = {
   symbol: string;
   nameFa: string;
   percent: number;
-  shares: number;
+  portfolioPct: number;
   changeShares: number | null;
   spark: number[];
 };
@@ -45,17 +45,17 @@ export default function ShareholderPage() {
         <h1 className="text-xl font-bold text-navy-900">{nameFa || 'سهامدار'}</h1>
       </div>
       <p className="max-w-3xl text-sm leading-7 text-navy-800/70">
-        نمودار، درصد مالکیت در گزارش‌های ذخیره‌شده است. صعود یعنی این سهامدار سهم بیشتری گرفته و نزول یعنی فروخته است.
+        «از پرتفوی» سهم ارزش روزِ هر نماد از همهٔ سهم‌های این سهامدار است. نمودار، درصد مالکیت در گزارش‌های ذخیره‌شده است؛ صعود یعنی خریدار و نزول یعنی فروشنده.
       </p>
       {error && <p className="rounded-lg bg-red-50 px-3 py-3 text-sm text-red-800">{error}</p>}
-      <div className="card overflow-auto p-0">
+      <div className="card max-h-[calc(3.25rem+10*2.75rem)] overflow-auto p-0">
         <table className="w-max min-w-full text-sm">
           <thead className="sticky top-0 z-10 bg-navy-900 text-white">
             <tr>
               <th className="px-3 py-3 text-start">نماد</th>
               <th className="px-3 py-3 text-start">شرکت</th>
-              <th className="px-3 py-3 text-start">درصد</th>
-              <th className="px-3 py-3 text-start">تعداد سهم</th>
+              <th className="px-3 py-3 text-start">درصد مالکیت</th>
+              <th className="px-3 py-3 text-start">از پرتفوی</th>
               <th className="px-3 py-3 text-start">آخرین تغییر</th>
               <th className="px-3 py-3 text-start">روند</th>
             </tr>
@@ -68,7 +68,7 @@ export default function ShareholderPage() {
                 </td>
                 <td className="whitespace-nowrap px-3 py-2.5">{row.nameFa}</td>
                 <td className="px-3 py-2.5">{formatNum(row.percent)}٪</td>
-                <td className="px-3 py-2.5" dir="ltr">{formatNum(row.shares)}</td>
+                <td className="px-3 py-2.5">{formatNum(row.portfolioPct)}٪</td>
                 <td className={`whitespace-nowrap px-3 py-2.5 ${moveTone(row.changeShares)}`}>{moveText(row.changeShares)}</td>
                 <td className="px-3 py-2.5">
                   <WeightSparkline weights={row.spark} label={row.symbol} caption="مالکیت" />
