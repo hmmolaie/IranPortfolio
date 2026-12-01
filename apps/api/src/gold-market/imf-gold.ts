@@ -42,7 +42,7 @@ export async function fetchImfSeries(series: string, since: string, countryCodes
   let lastError = 'صندوق بین‌المللی پول پاسخی نداد';
   for (const key of keys) {
     try {
-      const rows = await requestSeries(`${IMF_ROOT}/${key}?c[TIME_PERIOD]=ge:${since}`);
+      const rows = await requestSeries(seriesUrl(key, since));
       const kept = rows.filter((row) => row.period >= monthKey(since));
       if (kept.length) return kept;
       lastError = 'سری ذخایر صندوق خالی بود';
@@ -56,7 +56,7 @@ export async function fetchImfSeries(series: string, since: string, countryCodes
   for (const chunk of chunks) {
     const key = `${chunk.join('+')}.${series}.M`;
     try {
-      const rows = await requestSeries(`${IMF_ROOT}/${key}?c[TIME_PERIOD]=ge:${since}`);
+      const rows = await requestSeries(seriesUrl(key, since));
       merged.push(...rows.filter((row) => row.period >= monthKey(since)));
     } catch (e) {
       lastError = (e as Error).message;
@@ -64,6 +64,20 @@ export async function fetchImfSeries(series: string, since: string, countryCodes
   }
   if (merged.length) return merged;
   throw new Error(lastError);
+}
+
+/** کروشه در نشانی را سرور صندوق با خطای ۴۰۰ رد می‌کند؛ بازه با startPeriod می‌رود. */
+function seriesUrl(key: string, since: string): string {
+  const pathKey = key.replace(/\+/g, '%2B');
+  return `${IMF_ROOT}/${pathKey}?startPeriod=${since}`;
+}
+
+function briefImfBody(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (/^<!doctype html/i.test(flat) || /<html[\s>]/i.test(flat)) {
+    return /<title>([^<]+)<\/title>/i.exec(flat)?.[1]?.trim() || 'صفحهٔ خطای HTML';
+  }
+  return flat.slice(0, 180);
 }
 
 async function requestSeries(url: string): Promise<ImfPoint[]> {
@@ -76,7 +90,7 @@ async function requestSeries(url: string): Promise<ImfPoint[]> {
   });
   const text = await res.text();
   if (!res.ok) {
-    throw new Error(`صندوق بین‌المللی پول پاسخ ${res.status} داد: ${text.replace(/\s+/g, ' ').slice(0, 180)}`);
+    throw new Error(`صندوق بین‌المللی پول پاسخ ${res.status} داد: ${briefImfBody(text)}`);
   }
   const csv = parseSdmxCsv(text);
   if (csv.length) return csv;

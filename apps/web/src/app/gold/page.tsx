@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import clsx from 'clsx';
-import { api, formatNum, getToken } from '@/lib/api';
+import { api, formatNum, getToken, getUserRole, setUserRole, UserRole } from '@/lib/api';
 import { formatShamsiDate } from '@/lib/shamsi-date';
 
 type RangeKey = 'day' | 'week' | 'month' | 'year';
@@ -67,8 +67,23 @@ export default function GoldPage() {
   const [range, setRange] = useState<RangeKey>('month');
   const [data, setData] = useState<GoldPayload | null>(null);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [sort, setSort] = useState<SortKey>('tonnes');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+
+  useEffect(() => {
+    if (!getToken()) return;
+    if (getUserRole() === 'ADMIN') setIsAdmin(true);
+    api<{ role?: UserRole }>('/users/me')
+      .then((user) => {
+        if (!user.role) return;
+        setUserRole(user.role);
+        setIsAdmin(user.role === 'ADMIN');
+      })
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (!getToken()) {
@@ -88,6 +103,23 @@ export default function GoldPage() {
       cancel = true;
     };
   }, [range, router]);
+
+  async function refreshNow() {
+    setRefreshing(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api<{ ok: boolean; message: string }>('/gold-market/refresh', { method: 'POST' });
+      if (!res.ok) setError(res.message);
+      else setNotice(res.message || 'اطلاعات بازار طلا به‌روز شد.');
+      const payload = await api<GoldPayload>(`/gold-market?range=${range}`);
+      setData(payload);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   const countries = useMemo(() => {
     const rows = [...(data?.countries ?? [])];
@@ -119,7 +151,12 @@ export default function GoldPage() {
               'ذخیرهٔ رسمی هر روز از صندوق بین‌المللی پول خوانده می‌شود. سهم طلا با یک قیمت برای همهٔ کشورهاست، نه ارزش دفتری.'}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <button type="button" className="btn-primary" onClick={() => void refreshNow()} disabled={refreshing}>
+              {refreshing ? 'در حال به‌روزرسانی...' : 'به‌روزرسانی اطلاعات'}
+            </button>
+          )}
           {RANGES.map((item) => (
             <button
               key={item.key}
@@ -134,6 +171,7 @@ export default function GoldPage() {
       </div>
 
       {error && <p className="rounded-lg bg-red-50 px-3 py-3 text-sm text-red-800">{error}</p>}
+      {notice && <p className="rounded-lg bg-emerald-50 px-3 py-3 text-sm text-emerald-800">{notice}</p>}
 
       {data && (
         <>
