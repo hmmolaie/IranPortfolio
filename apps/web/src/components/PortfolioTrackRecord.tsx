@@ -56,7 +56,7 @@ export function PortfolioTrackRecord({ portfolioId }: { portfolioId: string }) {
               <th className="px-3 py-2 text-start font-medium">بازه</th>
               <th className="px-3 py-2 text-start font-medium">از تاریخ</th>
               <th className="px-3 py-2 text-start font-medium">ارزش شروع</th>
-              <th className="px-3 py-2 text-start font-medium">ارزش مانده امروز</th>
+              <th className="px-3 py-2 text-start font-medium">ارزش امروز</th>
               <th className="px-3 py-2 text-start font-medium">سود و زیان</th>
             </tr>
           </thead>

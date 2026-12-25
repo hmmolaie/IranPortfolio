@@ -22,6 +22,7 @@ import {
 } from '../trade-fees/trade-fees';
 import { daysAgoDateKey } from '../news/tehran-date';
 import { foldFa, tokenizeMarketQuestion } from '../market/tehran-chat';
+import { effectiveCashRial, unitAvgBuyPrice } from './buy-price';
 import { visibleInstrumentsWhere, MarketService } from '../market/market.service';
 import {
   detectQueue,
@@ -300,7 +301,9 @@ export class PortfoliosService {
   /** آخرین قیمت بازار + میانگین خرید + سود/زیان برای نمایش جدول سبد */
   private async enrichPortfolioMarketFields<
     T extends {
+      cashRial: number;
       snapshots: Array<{
+        kind?: string;
         items: Array<{
           symbol: string;
           quantity: number;
@@ -343,8 +346,10 @@ export class PortfoliosService {
         : [],
     );
 
+    const latestSnap = portfolio.snapshots[0];
     return {
       ...portfolio,
+      cashRial: effectiveCashRial(portfolio.cashRial, latestSnap),
       snapshots: portfolio.snapshots.map((snap) => ({
         ...snap,
         items: snap.items
@@ -353,12 +358,12 @@ export class PortfoliosService {
           const lastPrice =
             lastBySymbol.get(item.symbol.trim()) ??
             (item.unitPrice != null && item.unitPrice > 0 ? item.unitPrice : null);
-          const avgBuyPrice =
-            item.avgBuyPrice != null && item.avgBuyPrice > 0
-              ? item.avgBuyPrice
-              : item.unitPrice != null && item.unitPrice > 0
-                ? item.unitPrice
-                : lastPrice;
+          const avgBuyPrice = unitAvgBuyPrice({
+            avgBuyPrice: item.avgBuyPrice,
+            unitPrice: item.unitPrice != null && item.unitPrice > 0 ? item.unitPrice : lastPrice,
+            quantity: item.quantity,
+            amountRial: item.amountRial,
+          }) ?? lastPrice;
           const qty = Number(item.quantity) || 0;
           const costBasisRial =
             avgBuyPrice != null && qty > 0 ? avgBuyPrice * qty : Number(item.amountRial) || 0;
@@ -473,7 +478,13 @@ export class PortfoliosService {
         assetType: holding.assetType,
         ...resolved,
         unitPrice: priced.price,
-        avgBuyPrice: holding.avgBuyPrice && holding.avgBuyPrice > 0 ? holding.avgBuyPrice : priced.price,
+        avgBuyPrice:
+          unitAvgBuyPrice({
+            avgBuyPrice: holding.avgBuyPrice && holding.avgBuyPrice > 0 ? holding.avgBuyPrice : priced.price,
+            unitPrice: priced.price,
+            quantity: resolved.quantity,
+            amountRial: resolved.amountRial,
+          }) ?? priced.price,
         instrumentId: priced.instrumentId,
       });
     }
@@ -1087,6 +1098,13 @@ export class PortfoliosService {
     const items = this.materializeItems(out.items ?? [], portfolio.capitalRial, universe);
     const totalValueRial = items.reduce((s, i) => s + i.amountRial, 0);
     const target = out.systemOne ? builtClassTarget(items, portfolio.capitalRial) : null;
+    const cashRial = items
+      .filter((item) => item.assetType === AssetType.CASH || item.symbol === 'CASH')
+      .reduce((sum, item) => sum + item.amountRial, 0);
+    await this.prisma.portfolio.update({
+      where: { id: portfolioId },
+      data: { cashRial },
+    });
     return this.prisma.portfolioSnapshot.create({
       data: {
         portfolioId,
@@ -1646,7 +1664,13 @@ ${historyText}`,
     );
 
     const prevQty = current.quantity ?? 0;
-    const prevAvg = current.avgBuyPrice ?? current.unitPrice ?? priced.price;
+    const prevAvg =
+      unitAvgBuyPrice({
+        avgBuyPrice: current.avgBuyPrice,
+        unitPrice: current.unitPrice ?? priced.price,
+        quantity: current.quantity,
+        amountRial: current.amountRial,
+      }) ?? priced.price;
     const avgBuyPrice = this.nextAvgBuyPrice(prevQty, prevAvg, quantity, priced.price);
 
     const rows = latest.items.map((i) => {
@@ -1710,7 +1734,13 @@ ${historyText}`,
       quantity: item.quantity,
       amountRial: item.amountRial,
       unitPrice,
-      avgBuyPrice: item.avgBuyPrice ?? unitPrice,
+      avgBuyPrice:
+        unitAvgBuyPrice({
+          avgBuyPrice: item.avgBuyPrice,
+          unitPrice,
+          quantity: item.quantity,
+          amountRial: item.amountRial,
+        }) ?? unitPrice,
       reasonFa: item.reasonFa,
       instrumentId: item.instrumentId ?? undefined,
     };
@@ -2364,7 +2394,13 @@ summaryFa و نقاط قوت و ضعف گزارش وضعیت سبد هستند �
     }
 
     const prevQty = current?.quantity ?? 0;
-    const prevAvg = current?.avgBuyPrice ?? current?.unitPrice ?? priced.price;
+    const prevAvg =
+      unitAvgBuyPrice({
+        avgBuyPrice: current?.avgBuyPrice,
+        unitPrice: current?.unitPrice ?? priced.price,
+        quantity: current?.quantity,
+        amountRial: current?.amountRial,
+      }) ?? priced.price;
     const avgBuyPrice = this.nextAvgBuyPrice(prevQty, prevAvg, quantity, priced.price);
     const reasonFa = act.reasonFa || current?.reasonFa || 'اعمال پیشنهاد آنالیز';
 

@@ -4,6 +4,7 @@ import * as XLSX from 'xlsx';
 import { PrismaService } from '../prisma/prisma.service';
 import { CodalService } from '../market/codal.service';
 import { PortfoliosService } from './portfolios.service';
+import { effectiveCashRial } from './buy-price';
 
 const DAY_MS = 86_400_000;
 /** حداکثر نمادهایی که برای رویدادهای کدال خوانده می‌شود */
@@ -13,6 +14,7 @@ const CODAL_CONCURRENCY = 3;
 type PriceBook = {
   bars: Map<string, Array<{ tradeDate: Date; price: number }>>;
   spots: Array<{ asOfDate: Date; usdIrr: number | null; goldGramRial: number | null }>;
+  rates: RatePoint[];
   symbolIds: Map<string, string>;
 };
 
@@ -20,23 +22,18 @@ type TrackItem = {
   symbol: string;
   assetType: AssetType;
   quantity: number;
+  amountRial: number;
   unitPrice: number | null;
   instrumentId: string | null;
 };
 
 type TrackSnap = {
+  kind: string;
   createdAt: Date;
   items: TrackItem[];
 };
 
-type Lot = { qty: number; price: number };
-
-type BookPos = {
-  symbol: string;
-  assetType: AssetType;
-  instrumentId: string | null;
-  lots: Lot[];
-};
+type RatePoint = { asOfDate: Date; interestRatePct: number };
 
 const EVENT_FA: Record<string, string> = {
   BUY: 'خرید',
@@ -83,10 +80,6 @@ function pct(from: number, to: number): number | null {
   return Math.round(((to - from) / from) * 1000) / 10;
 }
 
-function posKey(item: { assetType: AssetType; symbol: string }) {
-  return `${item.assetType}|${item.symbol.trim()}`;
-}
-
 function qtyOf(item: { quantity: number }) {
   const qty = Number(item.quantity) || 0;
   return qty > 0 ? qty : 0;
@@ -104,8 +97,8 @@ export class PortfolioInsightsService {
   ) {}
 
   /**
-   * کارنامهٔ سبد: سود و زیان از روز تشکیل، و اگر سه ماه یا یک سال پیش تشکیل شده بود.
-   * خرید و فروش هر نماد با قیمت همان روز حساب می‌شود. سبد ثبت‌شدهٔ کاربر هم همین کارنامه را دارد.
+   * بک‌تست سبد با سرمایهٔ یکسان: در هر تاریخ شروع، همان ترکیب فعلی با قیمت همان روز خریده می‌شود.
+   * قیمت پایین‌تر یعنی تعداد بیشتر. نقد با نرخ سود بانکی همان دوره رشد می‌کند.
    */
   async trackRecord(userId: string, portfolioId: string, isAdmin = false) {
     const portfolio = await this.prisma.portfolio.findUnique({
@@ -121,11 +114,13 @@ export class PortfolioInsightsService {
     if (!isAdmin && portfolio.userId !== userId) throw new ForbiddenException();
 
     const snaps: TrackSnap[] = portfolio.snapshots.map((snap) => ({
+      kind: snap.kind,
       createdAt: snap.createdAt,
       items: snap.items.map((item) => ({
         symbol: item.symbol,
         assetType: item.assetType,
         quantity: Number(item.quantity) || 0,
+        amountRial: Number(item.amountRial) || 0,
         unitPrice: item.unitPrice,
         instrumentId: item.instrumentId,
       })),
@@ -134,198 +129,144 @@ export class PortfolioInsightsService {
     const formedAt = snaps[0]?.createdAt ?? portfolio.createdAt;
     const priceFrom = new Date(Math.min(formedAt.getTime(), now.getTime() - 365 * DAY_MS) - 45 * DAY_MS);
     const prices = await this.loadPriceBook(snaps, priceFrom);
+    const latestSnap = snaps[snaps.length - 1];
+    const mix = this.currentMix(
+      latestSnap?.items ?? [],
+      effectiveCashRial(portfolio.cashRial, latestSnap),
+      prices,
+      now,
+    );
     const rows = [
-      this.trackWindow('formed', 'از روز تشکیل سبد', formedAt, formedAt, snaps, prices, now),
-      this.trackWindow(
-        'quarter',
-        'اگر سه ماه پیش تشکیل شده بود',
-        new Date(now.getTime() - 90 * DAY_MS),
-        formedAt,
-        snaps,
-        prices,
-        now,
-      ),
-      this.trackWindow(
-        'year',
-        'اگر یک سال پیش تشکیل شده بود',
-        new Date(now.getTime() - 365 * DAY_MS),
-        formedAt,
-        snaps,
-        prices,
-        now,
-      ),
+      this.backtestRow('formed', 'از روز تشکیل سبد', formedAt, mix, prices, now),
+      this.backtestRow('quarter', 'اگر سه ماه پیش تشکیل شده بود', new Date(now.getTime() - 90 * DAY_MS), mix, prices, now),
+      this.backtestRow('year', 'اگر یک سال پیش تشکیل شده بود', new Date(now.getTime() - 365 * DAY_MS), mix, prices, now),
     ];
     return {
       noteFa:
-        'هر خرید با قیمت همان روز ورود و هر فروش با قیمت همان روز خروج حساب شده است. سود و زیان، فروش‌های وسط بازه را هم دارد. ارزش مانده فقط دارایی فعلی با قیمت امروز است. اگر بازه پیش از تشکیل سبد باشد، دارایی فعلی با قیمت همان روز فرض شده است. کارمزد در این کارنامه نیست. نتیجهٔ گذشته آینده را تضمین نمی‌کند.',
+        'سرمایهٔ شروع هر سه ردیف یکی است و همان ترکیب فعلی سبد است. در تاریخ شروع، قیمت پایین‌تر تعداد بیشتری می‌خرد و قیمت بالاتر تعداد کمتری. طلا و دلار با قیمت همان روز حساب شده‌اند. نقد و سپرده با نرخ سود بانکی اقتصاد ایران در همان بازه رشد می‌کند. کارمزد در این کارنامه نیست. نتیجهٔ گذشته آینده را تضمین نمی‌کند.',
       formedAt: formedAt.toISOString(),
+      startValueRial: Math.round(mix.capitalRial),
       rows,
     };
   }
 
-  private trackWindow(
+  /** وزن فعلی هر دارایی از ارزش امروز، به‌علاوهٔ نقد سبد. سرمایهٔ بک‌تست همین جمع است. */
+  private currentMix(
+    items: TrackItem[],
+    cashRial: number,
+    prices: PriceBook,
+    now: Date,
+  ): { capitalRial: number; slices: Array<TrackItem & { weight: number; cashLike: boolean }> } {
+    const slices: Array<TrackItem & { value: number; cashLike: boolean }> = [];
+    for (const item of items) {
+      if (item.assetType === AssetType.INDEX || item.assetType === AssetType.CASH) continue;
+      const cashLike = item.assetType === AssetType.DEPOSIT;
+      const price = cashLike ? 1 : this.itemPrice(item, now, prices) ?? (item.unitPrice && item.unitPrice > 0 ? item.unitPrice : null);
+      const qty = qtyOf(item);
+      const value = cashLike
+        ? Math.max(qty, item.amountRial, 0)
+        : price != null && qty > 0
+          ? qty * price
+          : 0;
+      if (!(value > 0)) continue;
+      slices.push({ ...item, value, cashLike });
+    }
+    const cash = Math.max(0, Number(cashRial) || 0);
+    if (cash > 0) {
+      slices.push({
+        symbol: 'CASH',
+        assetType: AssetType.CASH,
+        quantity: cash,
+        unitPrice: 1,
+        amountRial: cash,
+        instrumentId: null,
+        value: cash,
+        cashLike: true,
+      });
+    }
+    const capitalRial = slices.reduce((sum, slice) => sum + slice.value, 0);
+    return {
+      capitalRial,
+      slices: slices.map((slice) => ({
+        symbol: slice.symbol,
+        assetType: slice.assetType,
+        quantity: slice.quantity,
+        amountRial: slice.amountRial,
+        unitPrice: slice.unitPrice,
+        instrumentId: slice.instrumentId,
+        cashLike: slice.cashLike,
+        weight: capitalRial > 0 ? slice.value / capitalRial : 0,
+      })),
+    };
+  }
+
+  private backtestRow(
     key: string,
     labelFa: string,
     startAt: Date,
-    formedAt: Date,
-    snaps: TrackSnap[],
+    mix: { capitalRial: number; slices: Array<TrackItem & { weight: number; cashLike: boolean }> },
     prices: PriceBook,
     now: Date,
   ) {
-    const hypothetical = startAt.getTime() < formedAt.getTime();
-    const replay = hypothetical
-      ? this.holdCurrentFrom(snaps, startAt, prices, now)
-      : this.replayFrom(snaps, startAt, prices, now);
+    const startValue = mix.capitalRial;
+    let endValue = 0;
+    let incomplete = false;
+    for (const slice of mix.slices) {
+      const allocated = startValue * slice.weight;
+      if (!(allocated > 0)) continue;
+      if (slice.cashLike) {
+        endValue += this.growCash(allocated, startAt, now, prices.rates);
+        continue;
+      }
+      const buyPrice = this.itemPrice(slice, startAt, prices);
+      const sellPrice = this.itemPrice(slice, now, prices);
+      if (buyPrice == null || sellPrice == null || !(buyPrice > 0)) {
+        incomplete = true;
+        endValue += this.growCash(allocated, startAt, now, prices.rates);
+        continue;
+      }
+      const qty = allocated / buyPrice;
+      endValue += qty * sellPrice;
+    }
+    const startValueRial = Math.round(startValue);
+    const endValueRial = Math.round(endValue);
+    const pnlRial = endValueRial - startValueRial;
     return {
       key,
       labelFa,
       startAt: startAt.toISOString(),
-      startValueRial: replay.startValueRial,
-      endValueRial: replay.endValueRial,
-      pnlRial: replay.pnlRial,
-      pnlPct: replay.pnlPct,
-      incomplete: replay.incomplete,
-    };
-  }
-
-  /** اگر بازه پیش از تشکیل سبد باشد، دارایی فعلی با قیمت همان روز فرضی خریده شده است. */
-  private holdCurrentFrom(snaps: TrackSnap[], startAt: Date, prices: PriceBook, now: Date) {
-    const current = snaps[snaps.length - 1]?.items ?? [];
-    return this.settleBook(this.openBook(current, startAt, prices), prices, now);
-  }
-
-  /** از آخرین وضعیت تا روز شروع، خرید و فروش بعدی با قیمت همان روز اعمال می‌شود. */
-  private replayFrom(snaps: TrackSnap[], startAt: Date, prices: PriceBook, now: Date) {
-    const before = [...snaps].reverse().find((snap) => snap.createdAt.getTime() <= startAt.getTime()) ?? snaps[0];
-    const book = this.openBook(before?.items ?? [], startAt, prices);
-    let prev = before?.items ?? [];
-    for (const snap of snaps) {
-      if (snap.createdAt.getTime() <= startAt.getTime()) continue;
-      this.applyDiff(book, prev, snap.items, snap.createdAt, prices);
-      prev = snap.items;
-    }
-    return this.settleBook(book, prices, now);
-  }
-
-  private openBook(items: TrackItem[], at: Date, prices: PriceBook) {
-    const book = {
-      positions: new Map<string, BookPos>(),
-      openValue: 0,
-      buyCost: 0,
-      sellProceeds: 0,
-      incomplete: false,
-    };
-    for (const item of items) {
-      if (item.assetType === AssetType.CASH || item.assetType === AssetType.INDEX) continue;
-      const qty = qtyOf(item);
-      if (!(qty > 0)) continue;
-      const price = this.itemPrice(item, at, prices) ?? (item.unitPrice && item.unitPrice > 0 ? item.unitPrice : null);
-      if (price == null) {
-        book.incomplete = true;
-        continue;
-      }
-      const key = posKey(item);
-      book.positions.set(key, {
-        symbol: item.symbol,
-        assetType: item.assetType,
-        instrumentId: item.instrumentId,
-        lots: [{ qty, price }],
-      });
-      book.buyCost += qty * price;
-    }
-    book.openValue = book.buyCost;
-    return book;
-  }
-
-  private applyDiff(
-    book: { positions: Map<string, BookPos>; openValue: number; buyCost: number; sellProceeds: number; incomplete: boolean },
-    prev: TrackItem[],
-    next: TrackItem[],
-    at: Date,
-    prices: PriceBook,
-  ) {
-    const prevMap = new Map(prev.map((item) => [posKey(item), item]));
-    const nextMap = new Map(next.map((item) => [posKey(item), item]));
-    const keys = new Set([...prevMap.keys(), ...nextMap.keys()]);
-    for (const key of keys) {
-      const before = prevMap.get(key);
-      const after = nextMap.get(key);
-      const delta = qtyOf(after ?? { quantity: 0 }) - qtyOf(before ?? { quantity: 0 });
-      if (Math.abs(delta) < 1e-9) continue;
-      const item = after ?? before;
-      if (!item || item.assetType === AssetType.CASH || item.assetType === AssetType.INDEX) continue;
-      const price = this.itemPrice(item, at, prices) ?? (item.unitPrice && item.unitPrice > 0 ? item.unitPrice : null);
-      if (price == null) {
-        book.incomplete = true;
-        continue;
-      }
-      if (delta > 0) {
-        const pos = book.positions.get(key) ?? {
-          symbol: item.symbol,
-          assetType: item.assetType,
-          instrumentId: item.instrumentId ?? before?.instrumentId ?? null,
-          lots: [],
-        };
-        pos.lots.push({ qty: delta, price });
-        if (!pos.instrumentId && item.instrumentId) pos.instrumentId = item.instrumentId;
-        book.positions.set(key, pos);
-        book.buyCost += delta * price;
-      } else {
-        book.sellProceeds += this.sellLots(book, key, -delta, price);
-      }
-    }
-  }
-
-  private sellLots(
-    book: { positions: Map<string, BookPos>; incomplete: boolean },
-    key: string,
-    qty: number,
-    price: number,
-  ) {
-    const pos = book.positions.get(key);
-    if (!pos) {
-      book.incomplete = true;
-      return qty * price;
-    }
-    let left = qty;
-    while (left > 1e-9 && pos.lots.length) {
-      const lot = pos.lots[0];
-      const take = Math.min(lot.qty, left);
-      lot.qty -= take;
-      left -= take;
-      if (lot.qty <= 1e-9) pos.lots.shift();
-    }
-    if (left > 1e-6) book.incomplete = true;
-    if (!pos.lots.length) book.positions.delete(key);
-    return qty * price;
-  }
-
-  private settleBook(
-    book: { positions: Map<string, BookPos>; openValue: number; buyCost: number; sellProceeds: number; incomplete: boolean },
-    prices: PriceBook,
-    now: Date,
-  ) {
-    let endValue = 0;
-    for (const pos of book.positions.values()) {
-      const qty = pos.lots.reduce((sum, lot) => sum + lot.qty, 0);
-      if (!(qty > 0)) continue;
-      const price = this.itemPrice(pos, now, prices);
-      if (price == null) {
-        book.incomplete = true;
-        continue;
-      }
-      endValue += qty * price;
-    }
-    const startValue = Math.round(book.openValue);
-    const endValueRial = Math.round(endValue);
-    const pnlRial = Math.round(endValue + book.sellProceeds - book.buyCost);
-    return {
-      startValueRial: startValue,
+      startValueRial,
       endValueRial,
       pnlRial,
-      pnlPct: pct(book.buyCost, book.buyCost + pnlRial),
-      incomplete: book.incomplete,
+      pnlPct: pct(startValue, endValue),
+      incomplete,
     };
+  }
+
+  /** سود بانکی ساده روی نقد، با آخرین نرخ ثبت‌شده تا هر روز. اگر نرخی نباشد ۲۰ درصد. */
+  private growCash(amount: number, from: Date, to: Date, rates: RatePoint[]) {
+    if (!(amount > 0) || to.getTime() <= from.getTime()) return amount;
+    let value = amount;
+    let cursor = from.getTime();
+    const end = to.getTime();
+    while (cursor < end) {
+      const rate = this.rateAt(rates, new Date(cursor));
+      const nextChange = rates.find((row) => row.asOfDate.getTime() > cursor)?.asOfDate.getTime() ?? end;
+      const until = Math.min(end, nextChange);
+      const years = (until - cursor) / (365 * DAY_MS);
+      value *= Math.pow(1 + rate / 100, years);
+      cursor = until;
+    }
+    return value;
+  }
+
+  private rateAt(rates: RatePoint[], at: Date) {
+    let found = 20;
+    for (const row of rates) {
+      if (row.asOfDate.getTime() > at.getTime()) break;
+      found = row.interestRatePct;
+    }
+    return found;
   }
 
   private itemPrice(
@@ -395,7 +336,15 @@ export class PortfolioInsightsService {
       orderBy: { asOfDate: 'asc' },
       select: { asOfDate: true, usdIrr: true, goldGramRial: true },
     });
-    return { bars: byId, spots, symbolIds };
+    const macros = await this.prisma.macroSnapshot.findMany({
+      where: { interestRatePct: { not: null } },
+      orderBy: { asOfDate: 'asc' },
+      select: { asOfDate: true, interestRatePct: true },
+    });
+    const rates = macros
+      .filter((row) => row.interestRatePct != null && Number.isFinite(row.interestRatePct))
+      .map((row) => ({ asOfDate: row.asOfDate, interestRatePct: row.interestRatePct as number }));
+    return { bars: byId, spots, rates, symbolIds };
   }
 
   /** فایل Excel با سه برگه: خلاصه، اقلام نسخهٔ فعلی با سود و زیان و کارمزد، و رویدادها */

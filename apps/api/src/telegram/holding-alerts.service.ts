@@ -5,6 +5,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { tehranDateKey } from '../news/tehran-date';
 import { detectQueue } from '../market/option-board';
 import { fundMoveTally, symbolKey } from '../portfolios/stock-signals';
+import { unitAvgBuyPrice } from '../portfolios/buy-price';
 import { TelegramService } from './telegram.service';
 
 /** افت روزانه‌ای که هشدار می‌دهد (درصد) */
@@ -111,7 +112,7 @@ export class HoldingAlertsService {
         snapshots: {
           orderBy: { createdAt: 'desc' },
           take: 1,
-          select: { items: { select: { symbol: true, assetType: true, instrumentId: true, avgBuyPrice: true, unitPrice: true } } },
+          select: { items: { select: { symbol: true, assetType: true, instrumentId: true, avgBuyPrice: true, unitPrice: true, quantity: true, amountRial: true } } },
         },
       },
     });
@@ -119,7 +120,7 @@ export class HoldingAlertsService {
     for (const p of portfolios) {
       for (const item of p.snapshots[0]?.items ?? []) {
         if (item.assetType !== AssetType.STOCK || !item.instrumentId || held.has(item.instrumentId)) continue;
-        const avg = item.avgBuyPrice ?? item.unitPrice;
+        const avg = unitAvgBuyPrice(item);
         held.set(item.instrumentId, { symbol: item.symbol, avg: avg && avg > 0 ? avg : null, portfolio: p.name });
       }
     }

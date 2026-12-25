@@ -123,7 +123,16 @@ export function ImportPortfolioForm({
             symbol: row.symbol.trim(),
             assetType: row.kind,
             ...(row.by === 'qty' ? { quantity: toNumber(row.qty) } : { amountRial: toNumber(row.amount) }),
-            ...(toNumber(row.avgBuy) ? { avgBuyPrice: toNumber(row.avgBuy) } : {}),
+            ...((): { avgBuyPrice?: number } => {
+              const avg = toNumber(row.avgBuy);
+              if (!avg) return {};
+              const qty = toNumber(row.qty);
+              const line = rowValue(row);
+              if (qty && qty > 1 && line && Math.abs(avg - line) <= Math.max(1, line * 0.005) && row.price && avg > row.price * 1.5) {
+                return { avgBuyPrice: avg / qty };
+              }
+              return { avgBuyPrice: avg };
+            })(),
           })),
         }),
       });
@@ -233,16 +242,19 @@ export function ImportPortfolioForm({
                 </p>
               </div>
               <div>
-                <label className="label text-xs">میانگین قیمت خرید (اختیاری)</label>
+                <label className="label text-xs">میانگین قیمت هر واحد (اختیاری)</label>
                 <input
                   className="input"
                   inputMode="decimal"
                   dir="ltr"
                   disabled={saving || row.kind === 'DEPOSIT'}
                   value={row.avgBuy}
-                  placeholder={row.kind === 'DEPOSIT' ? '—' : 'ریال'}
+                  placeholder={row.kind === 'DEPOSIT' ? '—' : row.price ? String(row.price) : 'قیمت هر واحد به ریال'}
                   onChange={(e) => update(row.key, { avgBuy: e.target.value })}
                 />
+                <p className="mt-1 text-xs text-navy-800/55">
+                  {row.kind === 'DEPOSIT' ? '' : 'قیمت هر سهم یا واحد است، نه مبلغ کل. خالی یعنی همان قیمت روز.'}
+                </p>
               </div>
               <div className="flex items-end">
                 <button
