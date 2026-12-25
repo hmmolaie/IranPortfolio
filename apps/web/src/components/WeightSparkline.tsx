@@ -15,10 +15,12 @@ export function WeightSparkline({
   weights,
   label,
   caption = 'ماهانه',
+  formatValue = pct,
 }: {
   weights: (number | null)[];
   label: string;
   caption?: string;
+  formatValue?: (n: number) => string;
 }) {
   const known = weights
     .map((w, i) => ({ w, i }))
@@ -40,7 +42,8 @@ export function WeightSparkline({
   const pts = known.map((k) => `${x(k.i).toFixed(1)},${y(k.w).toFixed(1)}`);
   const line = `M${pts.join(' L')}`;
   const area = `${line} L${x(last.i).toFixed(1)},${SPARK_H} L${x(known[0].i).toFixed(1)},${SPARK_H} Z`;
-  const trendFa = Math.abs(delta) < 0.05 ? 'تقریباً ثابت' : delta > 0 ? 'افزایشی' : 'کاهشی';
+  const flatGap = formatValue === pct ? 0.05 : Math.max(Math.abs(first), Math.abs(last.w), 1e-9) * 0.01;
+  const trendFa = Math.abs(delta) < flatGap ? 'تقریباً ثابت' : delta > 0 ? 'افزایشی' : 'کاهشی';
   return (
     <svg
       width={SPARK_W}
@@ -50,7 +53,7 @@ export function WeightSparkline({
       aria-label={`روند ${label}: ${trendFa}`}
       className="mx-auto block overflow-visible"
     >
-      <title>{`روند ${caption}: ${trendFa} (${pct(first)} تا ${pct(last.w)})`}</title>
+      <title>{`روند ${caption}: ${trendFa} (${formatValue(first)} تا ${formatValue(last.w)})`}</title>
       <path d={area} fill={`rgba(${INK},0.1)`} />
       <path
         d={line}

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { api, getToken } from '@/lib/api';
+import { WeightSparkline } from '@/components/WeightSparkline';
 
 type Holder = {
   id: string;
@@ -11,6 +12,7 @@ type Holder = {
   rank: number;
   stockCount: number;
   hemmat: number;
+  spark: Array<number | null>;
 };
 
 type SortKey = 'rank' | 'nameFa' | 'stockCount' | 'hemmat';
@@ -70,7 +72,7 @@ export default function ShareholdersPage() {
       <div>
         <h1 className="text-xl font-bold text-navy-900">سهامداران عمده</h1>
         <p className="mt-1 max-w-3xl text-sm leading-7 text-navy-800/70">
-          همهٔ سهامداران عمدهٔ بازار تهران که در به‌روزرسانی روزانه ذخیره شده‌اند. مبلغ پرتفو ارزش روزِ سهم‌هاست و همت یعنی هزار میلیارد ریال. با کلیک روی هر نام، سهم‌ها و روند خرید یا فروش دیده می‌شود.
+          همهٔ سهامداران عمدهٔ بازار تهران که در به‌روزرسانی روزانه ذخیره شده‌اند. مبلغ پرتفو ارزش روزِ سهم‌هاست و همت یعنی هزار میلیارد ریال. نمودار روند، ارزش همان سهم‌ها را با قیمت امروز در گزارش‌های قبلی نشان می‌دهد؛ صعود یعنی خرید و ورود پول، نزول یعنی فروش و خروج پول. با کلیک روی هر نام، سهم‌ها جدا دیده می‌شود.
         </p>
       </div>
       <input
@@ -95,6 +97,7 @@ export default function ShareholdersPage() {
                   </th>
                 );
               })}
+              <th className="px-3 py-3 text-start">روند</th>
             </tr>
           </thead>
           <tbody>
@@ -106,6 +109,14 @@ export default function ShareholdersPage() {
                 </td>
                 <td className="px-3 py-2.5">{row.stockCount.toLocaleString('fa-IR')}</td>
                 <td className="px-3 py-2.5">{formatHemmat(row.hemmat)}</td>
+                <td className="px-3 py-2.5">
+                  <WeightSparkline
+                    weights={row.spark ?? []}
+                    label={row.nameFa}
+                    caption="ارزش پرتفو"
+                    formatValue={(n) => `${formatHemmat(n)} همت`}
+                  />
+                </td>
               </tr>
             ))}
           </tbody>

@@ -153,13 +153,13 @@ def http_get(url: str, accept: str, timeout: int) -> tuple[bytes, str]:
             "Referer": SITE_URL + "/",
         },
     )
-    last_error = "پاسخی نیامد"
+    last_error = "No response"
     for attempt in range(5):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as res:
                 data = res.read(MAX_BYTES + 1)
                 if len(data) > MAX_BYTES:
-                    raise RuntimeError("فایل بیش از ۴۰ مگابایت است")
+                    raise RuntimeError("File is larger than 40 MB")
                 return data, res.headers.get("Content-Type", "")
         except urllib.error.HTTPError as exc:
             last_error = str(exc)
@@ -168,7 +168,7 @@ def http_get(url: str, accept: str, timeout: int) -> tuple[bytes, str]:
                 wait = 180 * (attempt + 1)
                 if retry_after.isdigit():
                     wait = max(wait, int(retry_after))
-                print(f"کدال محدودیت درخواست داد. {wait} ثانیه صبر می‌شود.")
+                print(f"Codal rate limit. Waiting {wait} seconds.")
                 time.sleep(wait)
                 continue
             time.sleep(2 * (attempt + 1))
@@ -186,9 +186,9 @@ def search_page(page: int) -> dict:
     try:
         payload = json.loads(raw.decode("utf-8"))
     except json.JSONDecodeError as exc:
-        raise RuntimeError("پاسخ جستجوی کدال JSON نبود") from exc
+        raise RuntimeError("Codal search response was not JSON") from exc
     if not isinstance(payload, dict) or not isinstance(payload.get("Letters"), list):
-        raise RuntimeError("ساختار پاسخ جستجوی کدال ناشناخته است")
+        raise RuntimeError("Unexpected Codal search response")
     return payload
 
 
@@ -211,7 +211,7 @@ def download_excel(url: str) -> tuple[bytes, str]:
     data, content_type = http_get(url, "*/*", 120)
     kind = excel_kind(data, content_type)
     if not kind:
-        raise RuntimeError("پیوست، فایل اکسل نبود")
+        raise RuntimeError("Attachment was not an Excel file")
     return data, kind
 
 
@@ -269,24 +269,24 @@ def main() -> int:
     no_excel = 0
     page = load_progress()
     page_count = max(page, 1)
-    print("جستجوی صورت وضعیت پورتفوی صندوق در کدال شروع شد.")
+    print("Codal portfolio Excel crawl started.")
     if saved:
-        print(f"فایل‌های موجود در data: {saved}.")
+        print(f"Existing files in data: {saved}.")
     if page > 1:
-        print(f"ادامه از صفحهٔ {page}.")
+        print(f"Resuming from page {page}.")
     if saved >= TARGET_FILES:
-        print(f"پایان. فایل موجود: {saved}.")
+        print(f"Done. Files present: {saved}.")
         return 0
 
     while page <= page_count and page <= MAX_PAGES and saved < TARGET_FILES:
         try:
             payload = search_page(page)
         except Exception as exc:
-            print(f"صفحهٔ {page} خوانده نشد: {exc}")
+            print(f"Page {page} failed: {exc}")
             return 1
         page_count = max(1, int(payload.get("Page") or 1))
         letters = payload.get("Letters") or []
-        print(f"صفحهٔ {page} از {page_count}: {len(letters)} اطلاعیه")
+        print(f"Page {page} of {page_count}: {len(letters)} notices")
 
         for row in letters:
             if saved >= TARGET_FILES:
@@ -303,7 +303,7 @@ def main() -> int:
             try:
                 excel_url = excel_url_for(row)
             except Exception as exc:
-                print(f"پیوست خوانده نشد ({symbol}): {exc}")
+                print(f"Attachment failed ({symbol}): {exc}")
                 time.sleep(DOWNLOAD_PAUSE_SEC)
                 continue
             if not excel_url:
@@ -314,7 +314,7 @@ def main() -> int:
                 published = latin_digits(str(row.get("PublishDateTime") or ""))
                 match = re.search(r"(1[34]\d{2})[/\-](\d{1,2})[/\-](\d{1,2})", published)
                 if not match:
-                    print(f"تاریخ عنوان پیدا نشد: {symbol} | {title}")
+                    print(f"Title date not found: {symbol} | {title}")
                     continue
                 date_key = f"{match.group(1)}{int(match.group(2)):02d}{int(match.group(3)):02d}"
             stem = file_stem(symbol, company, title, date_key)
@@ -324,7 +324,7 @@ def main() -> int:
             try:
                 data, ext = download_excel(excel_url)
             except Exception as exc:
-                print(f"دانلود نشد ({symbol}): {exc}")
+                print(f"Download failed ({symbol}): {exc}")
                 time.sleep(DOWNLOAD_PAUSE_SEC)
                 continue
             path = DATA / f"{stem}{ext}"
@@ -333,7 +333,7 @@ def main() -> int:
                 continue
             path.write_bytes(data)
             saved += 1
-            print(f"{saved}/{TARGET_FILES} ذخیره شد: {path.name}")
+            print(f"{saved}/{TARGET_FILES} saved: {path.name}")
             time.sleep(DOWNLOAD_PAUSE_SEC)
 
         page += 1
@@ -341,9 +341,9 @@ def main() -> int:
         if page <= page_count and saved < TARGET_FILES:
             time.sleep(PAGE_PAUSE_SEC)
 
-    print(f"پایان. فایل موجود: {saved}. ردیف تکراری ردشده: {skipped}. بدون پیوست اکسل: {no_excel}.")
+    print(f"Done. Files present: {saved}. Skipped existing: {skipped}. No Excel attachment: {no_excel}.")
     if saved < TARGET_FILES:
-        print("به ۱۰۰ فایل نرسید؛ صفحهٔ دیگری با این عنوان و پیوست اکسل پیدا نشد.")
+        print("Stopped before 100 files. No more matching Excel attachments were found.")
     return 0
 
 

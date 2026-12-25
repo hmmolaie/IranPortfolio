@@ -79,7 +79,11 @@ export class ShareholdersService {
 
   async list() {
     const latest = await this.listedInstruments(await this.latestRows());
-    const prices = await this.latestPrices([...new Set(latest.map((row) => row.instrumentId))]);
+    const history = await this.listedInstruments(await this.holdingHistory());
+    const prices = await this.latestPrices([
+      ...new Set([...latest, ...history].map((row) => row.instrumentId)),
+    ]);
+    const sparks = this.holderSparks(history, prices);
     const byHolder = new Map<string, { id: string; nameFa: string; stockCount: number; totalRial: number }>();
     for (const row of latest) {
       const current = byHolder.get(row.shareholderId) ?? {
@@ -102,6 +106,7 @@ export class ShareholdersService {
       rank: index + 1,
       stockCount: row.stockCount,
       hemmat: row.totalRial / 1e12,
+      spark: sparks.get(row.id) ?? [],
     }));
     return { items };
   }
@@ -219,6 +224,60 @@ export class ShareholdersService {
     return saved;
   }
 
+  /** ارزش پرتفو با قیمت روز، تا صعود یعنی خرید و نزول یعنی فروش باشد نه نوسان قیمت. */
+  private holderSparks(
+    history: Array<{ shareholderId: string; instrumentId: string; tradeDate: Date; shares: number }>,
+    prices: Map<string, number>,
+  ) {
+    const dates = [...new Set(history.map((row) => dayKey(row.tradeDate)))].sort().slice(-SPARK_POINTS);
+    const totals = new Map<string, Map<string, number>>();
+    for (const row of history) {
+      const price = prices.get(row.instrumentId);
+      if (price == null || price <= 0 || row.shares <= 0) continue;
+      const byDate = totals.get(row.shareholderId) ?? new Map<string, number>();
+      const key = dayKey(row.tradeDate);
+      byDate.set(key, (byDate.get(key) ?? 0) + (row.shares * price) / 1e12);
+      totals.set(row.shareholderId, byDate);
+    }
+    const sparks = new Map<string, Array<number | null>>();
+    for (const [holderId, byDate] of totals) {
+      let seen = false;
+      sparks.set(
+        holderId,
+        dates.map((date) => {
+          const value = byDate.get(date);
+          if (value != null) {
+            seen = true;
+            return Math.round(value * 10000) / 10000;
+          }
+          return seen ? 0 : null;
+        }),
+      );
+    }
+    return sparks;
+  }
+
+  private holdingHistory() {
+    return this.prisma.$queryRaw<
+      Array<{
+        shareholderId: string;
+        instrumentId: string;
+        symbol: string;
+        assetType: AssetType;
+        isActive: boolean;
+        tradeDate: Date;
+        shares: number;
+      }>
+    >`
+      SELECT h."shareholderId" AS "shareholderId", h."instrumentId" AS "instrumentId",
+             i.symbol AS symbol, i."assetType" AS "assetType", i."isActive" AS "isActive",
+             h."tradeDate" AS "tradeDate", h.shares AS shares
+      FROM "ShareholderHolding" h
+      INNER JOIN "Instrument" i ON i.id = h."instrumentId"
+      ORDER BY h."tradeDate" ASC
+    `;
+  }
+
   /** آخرین گزارش هر زوج سهامدار و سهم */
   private latestRows() {
     return this.prisma.$queryRaw<
@@ -263,6 +322,10 @@ export class ShareholdersService {
       return !base || !bases.has(`${row.assetType}|${base}`);
     });
   }
+}
+
+function dayKey(value: Date | string) {
+  return new Date(value).toISOString().slice(0, 10);
 }
 
 async function mapPool<T>(items: T[], limit: number, fn: (item: T) => Promise<void>) {
