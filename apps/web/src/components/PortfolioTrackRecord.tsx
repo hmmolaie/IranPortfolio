@@ -4,102 +4,78 @@ import { useEffect, useState } from 'react';
 import { api, formatRial } from '@/lib/api';
 import { formatShamsiDate } from '@/lib/shamsi-date';
 
-type Point = {
+type TrackRow = {
+  key: string;
   labelFa: string;
-  days: number;
-  valuePct: number | null;
-  usdPct: number | null;
-  goldPct: number | null;
+  startAt: string;
+  startValueRial: number;
+  endValueRial: number;
+  pnlRial: number;
+  pnlPct: number | null;
+  incomplete: boolean;
 };
 
-type Build = {
-  snapshotId: string;
-  kind: string;
-  createdAt: string;
-  investedRial: number;
-  items: number;
-  points: Point[];
-};
-
-function PctCell({ value, best }: { value: number | null; best?: boolean }) {
-  if (value == null) return <span className="text-navy-800/35">—</span>;
+function PnlText({ rial, pct }: { rial: number; pct: number | null }) {
+  const tone = rial > 0 ? 'text-emerald-700' : rial < 0 ? 'text-red-700' : '';
   return (
-    <span
-      dir="ltr"
-      className={`${value > 0 ? 'text-emerald-700' : value < 0 ? 'text-red-700' : ''}${best ? ' font-semibold' : ''}`}
-    >
-      {value > 0 ? '+' : ''}
-      {value.toLocaleString('fa-IR', { maximumFractionDigits: 1 })}٪
+    <span className={tone}>
+      {formatRial(rial)}
+      {pct != null && (
+        <span className="ms-2 text-xs" dir="ltr">
+          {pct > 0 ? '+' : ''}
+          {pct.toLocaleString('fa-IR', { maximumFractionDigits: 1 })}٪
+        </span>
+      )}
     </span>
   );
 }
 
-/** کارنامهٔ پیشنهادها: بازدهی هر ساخت یا بازچینش System One کنار دلار و طلا */
+/** کارنامهٔ سبد: سود و زیان از روز تشکیل، سه ماه پیش و یک سال پیش */
 export function PortfolioTrackRecord({ portfolioId }: { portfolioId: string }) {
-  const [data, setData] = useState<{ noteFa: string; builds: Build[] } | null>(null);
+  const [data, setData] = useState<{ noteFa: string; rows: TrackRow[] } | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    api<{ noteFa: string; builds: Build[] }>(`/portfolios/${portfolioId}/track-record`)
+    api<{ noteFa: string; rows: TrackRow[] }>(`/portfolios/${portfolioId}/track-record`)
       .then(setData)
       .catch((e) => setError((e as Error).message));
   }, [portfolioId]);
 
   if (error) return null;
-  if (!data || !data.builds.length) return null;
+  if (!data || !data.rows.length) return null;
   return (
     <section className="card space-y-3">
       <div>
-        <h2 className="text-lg font-semibold">کارنامهٔ پیشنهادها</h2>
+        <h2 className="text-lg font-semibold">کارنامه</h2>
         <p className="mt-1 text-sm leading-7 text-navy-800/60">{data.noteFa}</p>
       </div>
-      {data.builds.map((b) => (
-        <div key={b.snapshotId} className="overflow-x-auto rounded-lg border border-navy-900/10">
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-navy-50/60 px-3 py-2 text-sm">
-            <span className="font-medium">
-              {b.kind === 'REBALANCE' ? 'بازچینش' : 'ساخت سبد'} {formatShamsiDate(b.createdAt, 'long')}
-            </span>
-            <span className="text-xs text-navy-800/55">
-              {b.items.toLocaleString('fa-IR')} قلم · {formatRial(b.investedRial)}
-            </span>
-          </div>
-          <table className="min-w-full text-sm">
-            <thead>
-              <tr className="text-navy-800/55">
-                <th className="px-3 py-2 text-start font-medium">زمان</th>
-                <th className="px-3 py-2 text-start font-medium">سبد</th>
-                <th className="px-3 py-2 text-start font-medium">دلار</th>
-                <th className="px-3 py-2 text-start font-medium">طلا</th>
+      <div className="overflow-x-auto rounded-lg border border-navy-900/10">
+        <table className="min-w-full text-sm">
+          <thead>
+            <tr className="bg-navy-50/60 text-navy-800/55">
+              <th className="px-3 py-2 text-start font-medium">بازه</th>
+              <th className="px-3 py-2 text-start font-medium">از تاریخ</th>
+              <th className="px-3 py-2 text-start font-medium">ارزش شروع</th>
+              <th className="px-3 py-2 text-start font-medium">ارزش مانده امروز</th>
+              <th className="px-3 py-2 text-start font-medium">سود و زیان</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.rows.map((row) => (
+              <tr key={row.key} className="border-t border-navy-900/5">
+                <td className="px-3 py-2 font-medium">{row.labelFa}</td>
+                <td className="whitespace-nowrap px-3 py-2">{formatShamsiDate(row.startAt, 'long')}</td>
+                <td className="px-3 py-2">{formatRial(row.startValueRial)}</td>
+                <td className="px-3 py-2">{formatRial(row.endValueRial)}</td>
+                <td className="px-3 py-2">
+                  <PnlText rial={row.pnlRial} pct={row.pnlPct} />
+                  {row.incomplete && <span className="ms-2 text-xs text-amber-700">بعضی قیمت‌ها نبود</span>}
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {b.points.map((p) => {
-                const vals = [p.valuePct, p.usdPct, p.goldPct].filter((v): v is number => v != null);
-                const top = vals.length ? Math.max(...vals) : null;
-                return (
-                  <tr key={p.labelFa} className="border-t border-navy-900/5">
-                    <td className="px-3 py-2">
-                      {p.labelFa}
-                      {p.labelFa === 'امروز' && (
-                        <span className="text-xs text-navy-800/45"> ({p.days.toLocaleString('fa-IR')} روز)</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2">
-                      <PctCell value={p.valuePct} best={top != null && p.valuePct === top} />
-                    </td>
-                    <td className="px-3 py-2">
-                      <PctCell value={p.usdPct} best={top != null && p.usdPct === top} />
-                    </td>
-                    <td className="px-3 py-2">
-                      <PctCell value={p.goldPct} best={top != null && p.goldPct === top} />
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      ))}
+            ))}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }
