@@ -14,4 +14,6 @@ apps/api/prisma/*.db-journal
 docker/nginx/certs/*.pem
 docker/nginx/certs/*.key
 !docker/nginx/certs/.gitkeep
+crawl_codal/data/*
+!crawl_codal/data/.gitkeep
 

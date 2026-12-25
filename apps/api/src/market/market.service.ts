@@ -50,6 +50,7 @@ import {
   type LiveEquivalent,
 } from './live-equivalents';
 import { fundMoveTally, symbolKey } from '../portfolios/stock-signals';
+import { boardSuffixBase, canonicalSymbol } from './symbol-canon';
 import { addIsoDays, buildCompare, isCompareRange, type CompareRange } from './market-compare';
 import {
   brsEndpoint,
@@ -215,21 +216,6 @@ function latinFilterDigits(raw: string): string {
 
 function foldQuoteText(text: string): string {
   return text.replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').replace(/\s+/g, ' ').trim().toLowerCase();
-}
-
-/** نماد بورسی با ی و ک فارسی؛ فاصلهٔ داخل نماد مثل «آ س پ» می‌ماند. */
-function canonicalSymbol(symbol: string): string {
-  return foldFa(symbol).replace(/ى/g, 'ی');
-}
-
-/**
- * پسوند یک‌رقمی تابلو مثل فملی2. رقمِ چسبیده به رقم دیگر مال خود نماد است، مثل اخزا202.
- */
-function boardSuffixBase(symbol: string): string | null {
-  const folded = canonicalSymbol(symbol);
-  const match = folded.match(/^(.*[^0-9۰-۹٠-٩])([1-9۱-۹])$/);
-  const base = match?.[1]?.trim() ?? '';
-  return base.length >= 1 ? base : null;
 }
 
 /** فیلتر عددی روی همان رقمی که جدول نشان می‌دهد. «۵» یعنی برابر، «>5 and <=6» یعنی هر دو شرط. «-» یعنی مقدار ندارد. */

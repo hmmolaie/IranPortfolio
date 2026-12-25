@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { AssetType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { fetchMajorHolders } from './shareholders-fetch';
+import { boardSuffixBase, canonicalSymbol } from './symbol-canon';
 
 const SPARK_POINTS = 16;
 const POOL = 4;
@@ -20,10 +21,12 @@ export class ShareholdersService {
     const prev = await this.prisma.shareholderIngest.findUnique({ where: { id: dEven } });
     if (!collapsed && prev?.ok) return;
     if (!collapsed && prev && Date.now() - prev.finishedAt.getTime() < RETRY_GAP_MS) return;
-    const stocks = await this.prisma.instrument.findMany({
-      where: { assetType: AssetType.STOCK, isActive: true, insCode: { not: null } },
-      select: { id: true, insCode: true, symbol: true },
-    });
+    const stocks = await this.listedInstruments(
+      await this.prisma.instrument.findMany({
+        where: { assetType: AssetType.STOCK, isActive: true, insCode: { not: null } },
+        select: { id: true, insCode: true, symbol: true, assetType: true, isActive: true },
+      }),
+    );
     let saved = 0;
     let failed = 0;
     await mapPool(stocks, POOL, async (stock) => {
@@ -75,7 +78,7 @@ export class ShareholdersService {
   }
 
   async list() {
-    const latest = await this.latestRows();
+    const latest = await this.listedInstruments(await this.latestRows());
     const prices = await this.latestPrices([...new Set(latest.map((row) => row.instrumentId))]);
     const byHolder = new Map<string, { id: string; nameFa: string; stockCount: number; totalRial: number }>();
     for (const row of latest) {
@@ -109,7 +112,7 @@ export class ShareholdersService {
     const rows = await this.prisma.shareholderHolding.findMany({
       where: { shareholderId: id },
       orderBy: { tradeDate: 'asc' },
-      include: { instrument: { select: { id: true, symbol: true, nameFa: true } } },
+      include: { instrument: { select: { id: true, symbol: true, nameFa: true, isActive: true, assetType: true } } },
     });
     const grouped = new Map<string, typeof rows>();
     for (const row of rows) {
@@ -117,22 +120,36 @@ export class ShareholdersService {
       list.push(row);
       grouped.set(row.instrumentId, list);
     }
-    const latest = [...grouped.values()].map((list) => {
-      const last = list[list.length - 1];
-      return {
-        instrumentId: last.instrument.id,
-        symbol: last.instrument.symbol,
-        nameFa: last.instrument.nameFa,
-        percent: last.percent,
-        shares: last.shares,
-        changeShares: last.changeShares,
-        tradeDate: last.tradeDate.toISOString(),
-        spark: list.slice(-SPARK_POINTS).map((row) => row.percent),
-      };
-    });
+    const latest = await this.listedInstruments(
+      [...grouped.values()].map((list) => {
+        const last = list[list.length - 1];
+        return {
+          instrumentId: last.instrument.id,
+          symbol: canonicalSymbol(last.instrument.symbol.replace(/#.*$/, '')),
+          nameFa: last.instrument.nameFa,
+          isActive: last.instrument.isActive,
+          assetType: last.instrument.assetType,
+          percent: last.percent,
+          shares: last.shares,
+          changeShares: last.changeShares,
+          tradeDate: last.tradeDate.toISOString(),
+          spark: list.slice(-SPARK_POINTS).map((row) => row.percent),
+        };
+      }),
+    );
     const weights = await this.portfolioWeights(latest);
     const stocks = latest
-      .map((stock, index) => ({ ...stock, portfolioPct: weights[index] ?? 0 }))
+      .map((stock, index) => ({
+        instrumentId: stock.instrumentId,
+        symbol: stock.symbol,
+        nameFa: stock.nameFa,
+        percent: stock.percent,
+        shares: stock.shares,
+        changeShares: stock.changeShares,
+        tradeDate: stock.tradeDate,
+        spark: stock.spark,
+        portfolioPct: weights[index] ?? 0,
+      }))
       .sort((a, b) => b.portfolioPct - a.portfolioPct || b.percent - a.percent);
     return { id: holder.id, nameFa: holder.nameFa, stocks };
   }
@@ -205,9 +222,20 @@ export class ShareholdersService {
   /** آخرین گزارش هر زوج سهامدار و سهم */
   private latestRows() {
     return this.prisma.$queryRaw<
-      Array<{ shareholderId: string; nameFa: string; instrumentId: string; percent: number; shares: number; changeShares: number | null }>
+      Array<{
+        shareholderId: string;
+        nameFa: string;
+        instrumentId: string;
+        symbol: string;
+        assetType: AssetType;
+        isActive: boolean;
+        percent: number;
+        shares: number;
+        changeShares: number | null;
+      }>
     >`
       SELECT s.id AS "shareholderId", s."nameFa" AS "nameFa", h."instrumentId" AS "instrumentId",
+             i.symbol AS symbol, i."assetType" AS "assetType", i."isActive" AS "isActive",
              h.percent AS percent, h.shares AS shares, h."changeShares" AS "changeShares"
       FROM (
         SELECT DISTINCT ON ("shareholderId", "instrumentId")
@@ -216,7 +244,24 @@ export class ShareholdersService {
         ORDER BY "shareholderId", "instrumentId", "tradeDate" DESC
       ) h
       INNER JOIN "MajorShareholder" s ON s.id = h."shareholderId"
+      INNER JOIN "Instrument" i ON i.id = h."instrumentId"
     `;
+  }
+
+  /** تابلو ۲ و ۳ و نماد کنارگذاشته‌شده در فهرست سهامدار نمی‌آید. */
+  private async listedInstruments<T extends { symbol: string; assetType: AssetType; isActive: boolean }>(rows: T[]) {
+    const active = await this.prisma.instrument.findMany({
+      where: { isActive: true, assetType: { notIn: [AssetType.INDEX, AssetType.OPTION] } },
+      select: { symbol: true, assetType: true },
+    });
+    const bases = new Set(
+      active.filter((row) => !row.symbol.includes('#')).map((row) => `${row.assetType}|${canonicalSymbol(row.symbol)}`),
+    );
+    return rows.filter((row) => {
+      if (!row.isActive || row.symbol.includes('#')) return false;
+      const base = boardSuffixBase(row.symbol);
+      return !base || !bases.has(`${row.assetType}|${base}`);
+    });
   }
 }
 
