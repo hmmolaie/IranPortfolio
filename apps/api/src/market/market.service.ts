@@ -217,6 +217,21 @@ function foldQuoteText(text: string): string {
   return text.replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
+/** نماد بورسی با ی و ک فارسی؛ فاصلهٔ داخل نماد مثل «آ س پ» می‌ماند. */
+function canonicalSymbol(symbol: string): string {
+  return foldFa(symbol).replace(/ى/g, 'ی');
+}
+
+/**
+ * پسوند یک‌رقمی تابلو مثل فملی2. رقمِ چسبیده به رقم دیگر مال خود نماد است، مثل اخزا202.
+ */
+function boardSuffixBase(symbol: string): string | null {
+  const folded = canonicalSymbol(symbol);
+  const match = folded.match(/^(.*[^0-9۰-۹٠-٩])([1-9۱-۹])$/);
+  const base = match?.[1]?.trim() ?? '';
+  return base.length >= 1 ? base : null;
+}
+
 /** فیلتر عددی روی همان رقمی که جدول نشان می‌دهد. «۵» یعنی برابر، «>5 and <=6» یعنی هر دو شرط. «-» یعنی مقدار ندارد. */
 function matchNumericFilter(value: number | null | undefined, raw: string, digits: number): boolean {
   const text = latinFilterDigits(raw).replace(/٫/g, '.').replace(/\s+/g, ' ').trim();
@@ -361,6 +376,8 @@ function isTehranWeekend(dEven: string): boolean {
 /** حداکثر چند روز معاملاتی در هر به‌روزرسانی (جلوگیری از پیمایش سال‌ها) */
 const MAX_INGEST_TRADING_DAYS = 5;
 const MAX_LOOKBACK_CALENDAR_DAYS = 14;
+/** چند نماد پراکنده یعنی اینجست نصفه مانده؛ روز کامل بازار دست‌کم این تعداد میلهٔ قیمت‌دار دارد. */
+const MIN_PRICED_MARKET_BARS = 80;
 
 /** پیش‌گشایش ۸:۳۰ و شروع معاملات ۹:۰۰ تهران */
 /** کد عددی نماد در tsetmc؛ شناسه‌های ساختگی مثل USD-TEDPIX رد می‌شوند. */
@@ -406,6 +423,10 @@ type IngestRow = Record<string, unknown>;
 export class MarketService implements OnModuleInit {
   private readonly logger = new Logger(MarketService.name);
   private ingestInFlight = false;
+  private shareholdersInFlight = false;
+  private dedupeInFlight: Promise<void> | null = null;
+  private dedupeDone = false;
+  private foldIndex: Map<string, string> | null = null;
   private readonly liveEquivalentCache = new Map<string, { at: number; value: LiveEquivalentsView }>();
   /** بعد از تلاش ناموفق، تا این لحظه دوباره API بورس صدا زده نمی‌شود */
   private marketRetryAfter = 0;
@@ -425,7 +446,14 @@ export class MarketService implements OnModuleInit {
 
   onModuleInit() {
     setTimeout(() => {
-      void this.catchUpMarketIfDue();
+      void this.ensureMarketDeduped().catch((e) => {
+        this.logger.error(`یکسان‌سازی نمادهای تکراری: ${(e as Error).message}`);
+      });
+    }, 8_000);
+    setTimeout(() => {
+      void this.catchUpMarketIfDue().catch((e) => {
+        this.logger.error(`جبران بازار پس از راه‌اندازی: ${(e as Error).message}`);
+      });
     }, 180_000);
   }
 
@@ -435,7 +463,11 @@ export class MarketService implements OnModuleInit {
    */
   @Cron('* * * * *', { timeZone: 'Asia/Tehran', name: 'market-ingest-tick' })
   async scheduledIngest() {
-    await this.syncMarketIfDue(true);
+    try {
+      await this.syncMarketIfDue(true);
+    } catch (e) {
+      this.logger.error(`زمان‌بندی بازار: ${(e as Error).message}`);
+    }
   }
 
   /** اگر سرویس بعد از ساعت مقرر بالا بیاید و میلهٔ سهام همان روز نباشد، همان به‌روزرسانی زمان‌بندی‌شده را یک‌بار جبران می‌کند. */
@@ -475,8 +507,8 @@ export class MarketService implements OnModuleInit {
     const blocked = this.ingestInFlight || Date.now() < this.marketRetryAfter;
     if (blocked && !retrySlot) return;
 
-    const hasStocks = await this.hasBarsForTradingDay(day);
-    if (hasStocks) {
+    const snapshotReady = await this.marketSnapshotComplete(day);
+    if (snapshotReady) {
       if (retrySlot) {
         await this.ingestOptionsIfMissing(day);
         await this.ensureLatestIndexValues(true);
@@ -510,8 +542,19 @@ export class MarketService implements OnModuleInit {
         OR: [{ lastPrice: { gt: 0 } }, { closePrice: { gt: 0 } }],
       },
     });
-    this.barsSeen = count > 0 ? { day, at: Date.now() } : null;
-    return count > 0;
+    const ready = count >= MIN_PRICED_MARKET_BARS;
+    this.barsSeen = ready ? { day, at: Date.now() } : null;
+    return ready;
+  }
+
+  /** روز وقتی کامل است که میله‌ها کافی باشند و آخرین اینجست ناموفق نمانده باشد. */
+  private async marketSnapshotComplete(day: string): Promise<boolean> {
+    if (!(await this.hasBarsForTradingDay(day))) return false;
+    const status = await this.prisma.marketIngestStatus.findUnique({
+      where: { id: 'latest' },
+      select: { ok: true },
+    });
+    return status?.ok !== false;
   }
 
   /** میلهٔ سهام مانع تکرار کل اینجست است؛ اختیار اگر برای همان روز نباشد جدا خوانده می‌شود */
@@ -701,8 +744,118 @@ export class MarketService implements OnModuleInit {
     return dir === 'asc' ? av - bv : bv - av;
   }
 
+  private quoteWhereSql(input: { q?: string; assetType?: AssetType }): Prisma.Sql {
+    const assetSql = input.assetType
+      ? Prisma.sql`AND i."assetType" = ${input.assetType}::"AssetType"`
+      : Prisma.sql`AND i."assetType" <> 'INDEX'::"AssetType"`;
+    const symbolSql = input.q
+      ? Prisma.sql`AND i.symbol LIKE ${`%${input.q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`} ESCAPE '\\'`
+      : Prisma.empty;
+    return Prisma.sql`
+      i."isActive" = true
+      AND ${listedOptionSql()}
+      ${assetSql}
+      ${symbolSql}
+    `;
+  }
+
+  /** آخرین میلهٔ هر نماد با پیوند مستقیم؛ تاریخچهٔ چندماهه برای صفحهٔ بازار خوانده نمی‌شود. */
+  private async loadQuoteRows(input: {
+    q?: string;
+    assetType?: AssetType;
+    ids?: string[];
+    skip?: number;
+    take?: number;
+  }) {
+    if (input.ids && !input.ids.length) return [];
+    const idSql = input.ids?.length ? Prisma.sql`AND i.id IN (${Prisma.join(input.ids)})` : Prisma.empty;
+    const limitSql =
+      input.take != null ? Prisma.sql`LIMIT ${input.take} OFFSET ${input.skip ?? 0}` : Prisma.empty;
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        id: string;
+        symbol: string;
+        nameFa: string;
+        assetType: AssetType;
+        insCode: string | null;
+        meta: Prisma.JsonValue | null;
+        lastPrice: number | null;
+        closePrice: number | null;
+        eps: number | null;
+        pe: number | null;
+        volume: number | null;
+        tradeDate: Date | null;
+      }>
+    >`
+      SELECT i.id, i.symbol, i."nameFa", i."assetType" AS "assetType", i."insCode", i.meta,
+             latest."lastPrice", latest."closePrice", latest.eps, latest.pe, latest.volume, latest."tradeDate"
+      FROM "Instrument" i
+      LEFT JOIN LATERAL (
+        SELECT pb."lastPrice", pb."closePrice", pb.eps, pb.pe, pb.volume, pb."tradeDate"
+        FROM "PriceBar" pb
+        WHERE pb."instrumentId" = i.id
+        ORDER BY pb."tradeDate" DESC
+        LIMIT 1
+      ) latest ON true
+      WHERE ${this.quoteWhereSql(input)}
+      ${idSql}
+      ORDER BY i.symbol ASC
+      ${limitSql}
+    `;
+    return rows.map((row) => ({
+      id: row.id,
+      symbol: row.symbol,
+      nameFa: row.nameFa,
+      assetType: row.assetType,
+      insCode: row.insCode,
+      meta: row.meta,
+      priceBars: row.tradeDate
+        ? [
+            {
+              lastPrice: row.lastPrice,
+              closePrice: row.closePrice,
+              eps: row.eps,
+              pe: row.pe,
+              volume: row.volume,
+              tradeDate: row.tradeDate,
+            },
+          ]
+        : [],
+    }));
+  }
+
+  private async quotesUpdatedAt(): Promise<string | null> {
+    const status = await this.prisma.marketIngestStatus.findUnique({
+      where: { id: 'latest' },
+      select: { finishedAt: true },
+    });
+    if (status?.finishedAt) return status.finishedAt.toISOString();
+    const lastInstrument = await this.prisma.instrument.aggregate({
+      where: { isActive: true },
+      _max: { updatedAt: true },
+    });
+    return lastInstrument._max.updatedAt?.toISOString() ?? null;
+  }
+
+  private quotePrices(
+    rows: Array<{
+      id: string;
+      priceBars: Array<{ closePrice: number | null; lastPrice: number | null }>;
+    }>,
+  ) {
+    const prices = new Map<string, number | null>();
+    for (const row of rows) {
+      const bar = row.priceBars[0];
+      const close = bar?.closePrice && bar.closePrice > 0 ? bar.closePrice : null;
+      const last = bar?.lastPrice && bar.lastPrice > 0 ? bar.lastPrice : null;
+      prices.set(row.id, close ?? last);
+    }
+    return prices;
+  }
+
   private async listLatestScanned(input: {
-    where: Prisma.InstrumentWhereInput;
+    q?: string;
+    assetType?: AssetType;
     take: number;
     page: number;
     skip: number;
@@ -710,36 +863,8 @@ export class MarketService implements OnModuleInit {
     dir: 'asc' | 'desc';
     filters: QuoteFilters;
   }) {
-    const [instruments, lastInstrument, lastBar] = await Promise.all([
-      this.prisma.instrument.findMany({
-        where: input.where,
-        orderBy: { symbol: 'asc' },
-        include: {
-          priceBars: {
-            orderBy: { tradeDate: 'desc' },
-            take: 1,
-            select: {
-              lastPrice: true,
-              closePrice: true,
-              eps: true,
-              pe: true,
-              volume: true,
-              tradeDate: true,
-            },
-          },
-        },
-      }),
-      this.prisma.instrument.aggregate({ where: { isActive: true }, _max: { updatedAt: true } }),
-      this.prisma.priceBar.aggregate({ _max: { createdAt: true } }),
-    ]);
-    const prices = new Map<string, number | null>();
-    for (const row of instruments) {
-      const bar = row.priceBars[0];
-      const close = bar?.closePrice && bar.closePrice > 0 ? bar.closePrice : null;
-      const last = bar?.lastPrice && bar.lastPrice > 0 ? bar.lastPrice : null;
-      prices.set(row.id, close ?? last);
-    }
-    const fundamentals = await loadLatestQuoteFundamentals(this.prisma, prices);
+    const instruments = await this.loadQuoteRows({ q: input.q, assetType: input.assetType });
+    const fundamentals = await loadLatestQuoteFundamentals(this.prisma, this.quotePrices(instruments));
     const filtered = instruments
       .map((row) => this.toQuoteItem(row, fundamentals.get(row.id) ?? emptyQuoteFundamentals()))
       .filter((row) => this.quoteMatches(row, input.filters));
@@ -747,15 +872,13 @@ export class MarketService implements OnModuleInit {
     filtered.sort(
       (a, b) => this.compareQuotes(a, b, input.sort, direction) || a.symbol.localeCompare(b.symbol, 'fa'),
     );
-    const stamps = [lastInstrument._max.updatedAt, lastBar._max.createdAt].filter((d): d is Date => d instanceof Date);
-    const updatedAt = stamps.length > 0 ? new Date(Math.max(...stamps.map((d) => d.getTime()))).toISOString() : null;
     return {
       items: filtered.slice(input.skip, input.skip + input.take),
       total: filtered.length,
       page: input.page,
       pageSize: input.take,
       totalPages: Math.max(1, Math.ceil(filtered.length / input.take)),
-      updatedAt,
+      updatedAt: await this.quotesUpdatedAt(),
     };
   }
 
@@ -774,17 +897,23 @@ export class MarketService implements OnModuleInit {
     const sort = QUOTE_SORTS.has(params.sort ?? '') ? (params.sort as QuoteSort) : undefined;
     const dir = params.dir === 'asc' ? 'asc' : 'desc';
     const filters = parseQuoteFilters(params.filters);
-    const where = {
-      isActive: true,
-      assetType: params.assetType ? params.assetType : { not: AssetType.INDEX },
-      ...(params.q ? { symbol: { contains: params.q } } : {}),
-      ...(await visibleInstrumentsWhere(this.prisma)),
-    };
+    await this.ensureMarketDeduped().catch((e) => {
+      this.logger.error(`یکسان‌سازی نمادهای تکراری: ${(e as Error).message}`);
+    });
 
     const barSort = sort === 'eps' || sort === 'pe';
     const scanAll = Object.keys(filters).length > 0 || (sort != null && !barSort);
     if (scanAll) {
-      return this.listLatestScanned({ where, take, page, skip, sort, dir, filters });
+      return this.listLatestScanned({
+        q: params.q,
+        assetType: params.assetType,
+        take,
+        page,
+        skip,
+        sort,
+        dir,
+        filters,
+      });
     }
 
     const orderedIds =
@@ -798,59 +927,29 @@ export class MarketService implements OnModuleInit {
             take,
           })
         : null;
-    const [total, instruments, lastInstrument, lastBar] = await Promise.all([
-      this.prisma.instrument.count({ where }),
-      this.prisma.instrument.findMany({
-        where: orderedIds ? { id: { in: orderedIds } } : where,
+    const [totalRows, instruments] = await Promise.all([
+      this.prisma.$queryRaw<Array<{ n: number }>>`
+        SELECT COUNT(*)::int AS n
+        FROM "Instrument" i
+        WHERE ${this.quoteWhereSql({ q: params.q, assetType: params.assetType })}
+      `,
+      this.loadQuoteRows({
+        q: params.q,
+        assetType: params.assetType,
+        ids: orderedIds ?? undefined,
         skip: orderedIds ? undefined : skip,
         take: orderedIds ? undefined : take,
-        orderBy: orderedIds ? undefined : { symbol: 'asc' },
-        include: {
-          priceBars: {
-            orderBy: { tradeDate: 'desc' },
-            take: 1,
-            select: {
-              lastPrice: true,
-              closePrice: true,
-              eps: true,
-              pe: true,
-              volume: true,
-              tradeDate: true,
-            },
-          },
-        },
-      }),
-      this.prisma.instrument.aggregate({
-        where: { isActive: true },
-        _max: { updatedAt: true },
-      }),
-      this.prisma.priceBar.aggregate({
-        _max: { createdAt: true },
       }),
     ]);
+    const total = totalRows[0]?.n ?? 0;
 
     const ordered = orderedIds
       ? orderedIds
           .map((id) => instruments.find((row) => row.id === id))
           .filter((row): row is (typeof instruments)[number] => Boolean(row))
       : instruments;
-    const prices = new Map<string, number | null>();
-    for (const row of ordered) {
-      const bar = row.priceBars[0];
-      const close = bar?.closePrice && bar.closePrice > 0 ? bar.closePrice : null;
-      const last = bar?.lastPrice && bar.lastPrice > 0 ? bar.lastPrice : null;
-      prices.set(row.id, close ?? last);
-    }
-    const fundamentals = await loadLatestQuoteFundamentals(this.prisma, prices);
+    const fundamentals = await loadLatestQuoteFundamentals(this.prisma, this.quotePrices(ordered));
     const items = ordered.map((i) => this.toQuoteItem(i, fundamentals.get(i.id) ?? emptyQuoteFundamentals()));
-
-    const stamps = [lastInstrument._max.updatedAt, lastBar._max.createdAt].filter(
-      (d): d is Date => d instanceof Date,
-    );
-    const updatedAt =
-      stamps.length > 0
-        ? new Date(Math.max(...stamps.map((d) => d.getTime()))).toISOString()
-        : null;
 
     return {
       items,
@@ -858,7 +957,7 @@ export class MarketService implements OnModuleInit {
       page,
       pageSize: take,
       totalPages: Math.max(1, Math.ceil(total / take)),
-      updatedAt,
+      updatedAt: await this.quotesUpdatedAt(),
     };
   }
 
@@ -2033,14 +2132,20 @@ export class MarketService implements OnModuleInit {
   }
 
   private async finishIngest() {
+    let latestDay: string | null = null;
     try {
       const result = await this.runIngestCatchUp();
+      latestDay = result.tradeDate;
       await this.prisma.marketIngestStatus.upsert({
         where: { id: 'latest' },
         create: { id: 'latest', ok: true, message: '', finishedAt: new Date() },
         update: { ok: true, message: '', finishedAt: new Date() },
       });
       this.logger.log(`اینجست بازار تمام شد: ${result.upserted} ردیف`);
+      this.dedupeDone = false;
+      await this.ensureMarketDeduped().catch((e) => {
+        this.logger.error(`یکسان‌سازی نماد پس از اینجست: ${(e as Error).message}`);
+      });
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       this.logger.error(`اینجست بازار ناموفق: ${message}`);
@@ -2055,7 +2160,22 @@ export class MarketService implements OnModuleInit {
           this.logger.warn(`ثبت وضعیت خطای بازار ناموفق: ${(logErr as Error).message}`);
         });
     } finally {
+      this.barsSeen = null;
       this.ingestInFlight = false;
+    }
+    // سهامداران بعد از آزاد شدن اینجست خوانده می‌شوند تا نوبت روزانهٔ بعد به‌خاطر طول این کار جا نماند
+    if (latestDay) void this.refreshShareholders(latestDay);
+  }
+
+  private async refreshShareholders(dEven: string) {
+    if (this.shareholdersInFlight) return;
+    this.shareholdersInFlight = true;
+    try {
+      await this.shareholders.ingestDay(dEven, dEvenToDate(dEven));
+    } catch (e) {
+      this.logger.warn(`سهامداران عمده: ${(e as Error).message.slice(0, 180)}`);
+    } finally {
+      this.shareholdersInFlight = false;
     }
   }
 
@@ -2099,6 +2219,11 @@ export class MarketService implements OnModuleInit {
     for (let i = 0; i < datesToIngest.length; i++) {
       const dEven = datesToIngest[i];
       const isLatest = i === datesToIngest.length - 1;
+      // روزهای قبلی اگر در دیتابیس کامل باشند دوباره از بورس خوانده نمی‌شوند
+      if (!isLatest && (await this.hasBarsForTradingDay(dEven))) {
+        days.push({ tradeDate: dEven, upserted: 0, source: 'stored' });
+        continue;
+      }
       const result = await this.ingestForDate(dEven, isLatest);
       days.push(result);
       totalUpserted += result.upserted;
@@ -2146,14 +2271,20 @@ export class MarketService implements OnModuleInit {
     }
 
     let upserted = 0;
+    const foldedInBatch = new Set(
+      rows.map((row) => canonicalSymbol(String(row.lVal18AFC ?? row.symbol ?? ''))).filter(Boolean),
+    );
+    await this.loadFoldIndex();
     for (const row of rows) {
-      const symbol = String(row.lVal18AFC ?? row.symbol ?? '').trim();
-      const nameFa = String(row.lVal30 ?? row.name ?? symbol).trim();
+      const symbol = canonicalSymbol(String(row.lVal18AFC ?? row.symbol ?? ''));
+      const nameFa = canonicalSymbol(String(row.lVal30 ?? row.name ?? symbol)) || symbol;
       const insCodeRaw = row.insCode != null ? String(row.insCode).trim() : '';
       const insCode = /^\d+$/.test(insCodeRaw) ? insCodeRaw : undefined;
       if (!symbol) continue;
 
       const assetType = this.detectAssetType(symbol, row);
+      const boardBase = boardSuffixBase(symbol);
+      if (boardBase && (foldedInBatch.has(boardBase) || this.foldIndex?.has(`${assetType}|${boardBase}`))) continue;
       const lastPrice = this.num(row.pDrCotVal ?? row.pl ?? row.lastPrice);
       const closePrice = this.num(row.pClosing ?? row.pc ?? row.closePrice ?? row.closingPrice);
       const eps = this.num(row.eps ?? row.estimatedEPS);
@@ -2199,11 +2330,6 @@ export class MarketService implements OnModuleInit {
       upserted += await this.saveOptions(tradeDate);
       if (source.startsWith('cdn.') || source.startsWith('webgw.') || source.startsWith('brsapi.')) {
         await this.enrichEpsPe(80, tradeDate);
-      }
-      try {
-        await this.shareholders.ingestDay(dEven, tradeDate);
-      } catch (e) {
-        this.logger.warn(`سهامداران عمده: ${(e as Error).message.slice(0, 180)}`);
       }
     }
 
@@ -2855,10 +2981,10 @@ export class MarketService implements OnModuleInit {
           continue;
         }
         for (const item of list as IngestRow[]) {
-          const symbol = String(item.l18 ?? item.lVal18AFC ?? item.symbol ?? '').trim();
+          const symbol = canonicalSymbol(String(item.l18 ?? item.lVal18AFC ?? item.symbol ?? ''));
           if (!symbol || seen.has(symbol)) continue;
           seen.add(symbol);
-          const nameFa = String(item.l30 ?? item.lVal30 ?? item.name ?? symbol).trim();
+          const nameFa = canonicalSymbol(String(item.l30 ?? item.lVal30 ?? item.name ?? symbol)) || symbol;
           const insCode = item.id != null ? String(item.id) : undefined;
           rows.push({
             ...item,
@@ -2990,26 +3116,21 @@ export class MarketService implements OnModuleInit {
   }
 
   private optionSymbol(item: Record<string, unknown>): string {
-    return String(item.l18 ?? item.namad ?? item.lVal18AFC ?? item.instrumentName ?? item.symbol ?? '').trim();
+    return canonicalSymbol(String(item.l18 ?? item.namad ?? item.lVal18AFC ?? item.instrumentName ?? item.symbol ?? ''));
   }
 
   private async saveOptionContract(tradeDate: Date, item: Record<string, unknown>): Promise<number> {
     const symbol = this.optionSymbol(item);
-    const nameFa = String(item.l30 ?? item.name ?? item.lVal30 ?? item.companyNamePersian ?? symbol).trim();
+    const nameFa = canonicalSymbol(String(item.l30 ?? item.name ?? item.lVal30 ?? item.companyNamePersian ?? symbol)) || symbol;
     if (!symbol) return 0;
     try {
       const meta = parseOptionMeta(item, symbol, nameFa);
       const prices = optionTradePrice({ raw: item });
       const volume = marketNumber(item.tvol ?? item.tradeVolume ?? item.qTotTran5J ?? item.volume);
-      const instrument = await this.prisma.instrument.upsert({
-        where: { symbol_assetType: { symbol, assetType: AssetType.OPTION } },
-        create: {
-          symbol,
-          nameFa: nameFa || symbol,
-          assetType: AssetType.OPTION,
-          meta: meta as Prisma.InputJsonValue,
-        },
-        update: { nameFa: nameFa || symbol, meta: meta as Prisma.InputJsonValue, isActive: true },
+      const saved = await this.saveInstrument({ symbol, nameFa, assetType: AssetType.OPTION });
+      const instrument = await this.prisma.instrument.update({
+        where: { id: saved.id },
+        data: { meta: meta as Prisma.InputJsonValue, isActive: true },
       });
       await this.prisma.priceBar.upsert({
         where: { instrumentId_tradeDate: { instrumentId: instrument.id, tradeDate } },
@@ -3198,45 +3319,195 @@ export class MarketService implements OnModuleInit {
     assetType: AssetType;
     insCode?: string;
   }) {
-    const { symbol, nameFa, assetType, insCode } = input;
-    const existing = await this.prisma.instrument.findUnique({
-      where: { symbol_assetType: { symbol, assetType } },
-    });
+    const symbol = canonicalSymbol(input.symbol);
+    const nameFa = canonicalSymbol(input.nameFa) || symbol;
+    const { assetType, insCode } = input;
+    const existing = await this.findInstrumentBySymbol(symbol, assetType);
     let insCodeToSet: string | undefined;
     if (insCode) {
       const owner = await this.prisma.instrument.findUnique({ where: { insCode } });
       if (!owner || (existing != null && owner.id === existing.id)) insCodeToSet = insCode;
     }
+    const boardBase = assetType === AssetType.OPTION ? null : boardSuffixBase(symbol);
+    const hideBoard =
+      boardBase != null && (await this.findInstrumentBySymbol(boardBase, assetType)) != null;
     if (existing) {
-      return this.prisma.instrument.update({
+      const taken =
+        existing.symbol === symbol
+          ? existing
+          : await this.prisma.instrument.findUnique({
+              where: { symbol_assetType: { symbol, assetType } },
+            });
+      const updated = await this.prisma.instrument.update({
         where: { id: existing.id },
         data: {
           nameFa,
-          isActive: true,
+          isActive: !hideBoard,
+          ...(!taken || taken.id === existing.id ? { symbol } : {}),
           ...(insCodeToSet ? { insCode: insCodeToSet } : {}),
         },
       });
+      this.rememberInstrument(updated);
+      return updated;
     }
     try {
-      return await this.prisma.instrument.create({
+      const created = await this.prisma.instrument.create({
         data: {
           symbol,
           nameFa,
           assetType,
+          isActive: !hideBoard,
           ...(insCodeToSet ? { insCode: insCodeToSet } : {}),
         },
       });
+      this.rememberInstrument(created);
+      return created;
     } catch (e) {
       if (!this.isUniqueConflict(e)) throw e;
-      const again = await this.prisma.instrument.findUnique({
-        where: { symbol_assetType: { symbol, assetType } },
-      });
+      this.foldIndex = null;
+      const again = await this.findInstrumentBySymbol(symbol, assetType);
       if (!again) throw e;
       return this.prisma.instrument.update({
         where: { id: again.id },
-        data: { nameFa, isActive: true },
+        data: { nameFa, isActive: !hideBoard },
       });
     }
+  }
+
+  private async loadFoldIndex() {
+    if (this.foldIndex) return this.foldIndex;
+    const rows = await this.prisma.instrument.findMany({
+      select: { id: true, symbol: true, assetType: true, isActive: true },
+    });
+    const map = new Map<string, string>();
+    const rank = new Map<string, number>();
+    for (const row of rows) {
+      if (row.symbol.includes('#')) continue;
+      const key = `${row.assetType}|${canonicalSymbol(row.symbol)}`;
+      const score = (row.isActive ? 2 : 0) + (row.symbol === canonicalSymbol(row.symbol) ? 1 : 0);
+      if ((rank.get(key) ?? -1) >= score) continue;
+      rank.set(key, score);
+      map.set(key, row.id);
+    }
+    this.foldIndex = map;
+    return map;
+  }
+
+  private rememberInstrument(row: { id: string; symbol: string; assetType: AssetType; isActive: boolean }) {
+    if (!this.foldIndex || row.symbol.includes('#')) return;
+    this.foldIndex.set(`${row.assetType}|${canonicalSymbol(row.symbol)}`, row.id);
+  }
+
+  private async findInstrumentBySymbol(symbol: string, assetType: AssetType) {
+    const folded = canonicalSymbol(symbol);
+    const exact = await this.prisma.instrument.findUnique({
+      where: { symbol_assetType: { symbol: folded, assetType } },
+    });
+    if (exact) return exact;
+    const id = (await this.loadFoldIndex()).get(`${assetType}|${folded}`);
+    if (!id) return null;
+    return this.prisma.instrument.findUnique({ where: { id } });
+  }
+
+  private ensureMarketDeduped() {
+    if (this.dedupeDone) return Promise.resolve();
+    if (!this.dedupeInFlight) {
+      this.dedupeInFlight = this.reconcileDuplicateInstruments()
+        .then(() => {
+          this.dedupeDone = true;
+          this.foldIndex = null;
+        })
+        .finally(() => {
+          this.dedupeInFlight = null;
+        });
+    }
+    return this.dedupeInFlight;
+  }
+
+  /**
+   * فملي و فملی یک نمادند. فملی2 و فملی3 اگر خود فملی باشد از فهرست کنار می‌روند.
+   * ردیف حذف نمی‌شود تا سابقهٔ قیمت و سبد به شناسهٔ قبلی وصل بماند.
+   */
+  private async reconcileDuplicateInstruments() {
+    const rows = await this.prisma.instrument.findMany({
+      where: { assetType: { not: AssetType.INDEX } },
+      select: {
+        id: true,
+        symbol: true,
+        nameFa: true,
+        assetType: true,
+        insCode: true,
+        isActive: true,
+        priceBars: { orderBy: { tradeDate: 'desc' }, take: 1, select: { tradeDate: true } },
+      },
+    });
+    const groups = new Map<string, typeof rows>();
+    for (const row of rows) {
+      if (row.symbol.includes('#')) continue;
+      const key = `${row.assetType}|${canonicalSymbol(row.symbol)}`;
+      const list = groups.get(key) ?? [];
+      list.push(row);
+      groups.set(key, list);
+    }
+    let deactivated = 0;
+    for (const list of groups.values()) {
+      const ranked = [...list].sort((a, b) => {
+        const dateA = a.priceBars[0]?.tradeDate.getTime() ?? 0;
+        const dateB = b.priceBars[0]?.tradeDate.getTime() ?? 0;
+        if (dateA !== dateB) return dateB - dateA;
+        const ins = Number(Boolean(b.insCode)) - Number(Boolean(a.insCode));
+        if (ins) return ins;
+        const canon = Number(b.symbol === canonicalSymbol(b.symbol)) - Number(a.symbol === canonicalSymbol(a.symbol));
+        if (canon) return canon;
+        return Number(b.isActive) - Number(a.isActive);
+      });
+      const keep = ranked[0];
+      if (!keep) continue;
+      const folded = canonicalSymbol(keep.symbol);
+      const foldedName = canonicalSymbol(keep.nameFa) || keep.nameFa;
+      if (keep.symbol !== folded || keep.nameFa !== foldedName || !keep.isActive) {
+        const clash = ranked.find((row) => row.id !== keep.id && row.symbol === folded);
+        if (clash) {
+          await this.prisma.instrument.update({ where: { id: clash.id }, data: { symbol: `${clash.symbol}#${clash.id.slice(-6)}` } });
+        }
+        await this.prisma.instrument.update({
+          where: { id: keep.id },
+          data: { symbol: folded, nameFa: foldedName, isActive: true },
+        });
+      }
+      for (const dup of ranked.slice(1)) {
+        if (dup.insCode) {
+          await this.prisma.instrument.update({ where: { id: dup.id }, data: { insCode: null } });
+          if (!keep.insCode) {
+            await this.prisma.instrument.update({ where: { id: keep.id }, data: { insCode: dup.insCode } });
+            keep.insCode = dup.insCode;
+          }
+        }
+        if (dup.isActive || dup.symbol === folded) {
+          await this.prisma.instrument.update({
+            where: { id: dup.id },
+            data: {
+              isActive: false,
+              symbol: dup.symbol === folded ? `${dup.symbol}#${dup.id.slice(-6)}` : dup.symbol,
+            },
+          });
+          deactivated += 1;
+        }
+      }
+    }
+
+    const active = await this.prisma.instrument.findMany({
+      where: { isActive: true, assetType: { notIn: [AssetType.INDEX, AssetType.OPTION] } },
+      select: { id: true, symbol: true, assetType: true },
+    });
+    const baseKeys = new Set(active.map((row) => `${row.assetType}|${canonicalSymbol(row.symbol)}`));
+    for (const row of active) {
+      const base = boardSuffixBase(row.symbol);
+      if (!base || !baseKeys.has(`${row.assetType}|${base}`)) continue;
+      await this.prisma.instrument.update({ where: { id: row.id }, data: { isActive: false } });
+      deactivated += 1;
+    }
+    if (deactivated) this.logger.log(`نماد تکراری کنار گذاشته شد: ${deactivated}`);
   }
 
   private isUniqueConflict(e: unknown): boolean {
