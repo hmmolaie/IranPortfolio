@@ -51,6 +51,7 @@ type Portfolio = {
   capitalRial: number;
   cashRial: number;
   createdAt: string;
+  formedAt?: string;
   snapshots: Snapshot[];
   events: Array<{ id: string; type: string; noteFa?: string | null; createdAt: string }>;
 };
@@ -629,7 +630,7 @@ export default function PortfolioDetailPage() {
               ? STRATEGY_LABELS_FA[p.strategy as PortfolioStrategy]
               : p.strategy}
             {' · '}
-            تاریخ تشکیل {formatShamsiDate(p.createdAt, 'long')}
+            تاریخ تشکیل سبد {formatShamsiDate(p.formedAt ?? p.createdAt, 'long')}
           </p>
           <p className="mt-2 text-navy-800/70">
             سرمایه {formatRial(p.capitalRial)} · نقد {formatRial(p.cashRial)}

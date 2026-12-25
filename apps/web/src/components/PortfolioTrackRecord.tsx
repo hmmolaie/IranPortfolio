@@ -13,6 +13,7 @@ type TrackRow = {
   pnlRial: number;
   pnlPct: number | null;
   incomplete: boolean;
+  missingFa?: string[];
 };
 
 function PnlText({ rial, pct }: { rial: number; pct: number | null }) {
@@ -69,7 +70,12 @@ export function PortfolioTrackRecord({ portfolioId }: { portfolioId: string }) {
                 <td className="px-3 py-2">{formatRial(row.endValueRial)}</td>
                 <td className="px-3 py-2">
                   <PnlText rial={row.pnlRial} pct={row.pnlPct} />
-                  {row.incomplete && <span className="ms-2 text-xs text-amber-700">بعضی قیمت‌ها نبود</span>}
+                  {row.incomplete && (
+                    <span className="mt-1 block text-xs text-amber-700">
+                      قیمت این‌ها در آن تاریخ در دیتابیس نیست
+                      {row.missingFa?.length ? `: ${row.missingFa.join('، ')}` : ''}
+                    </span>
+                  )}
                 </td>
               </tr>
             ))}

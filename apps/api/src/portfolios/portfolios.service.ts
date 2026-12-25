@@ -22,7 +22,7 @@ import {
 } from '../trade-fees/trade-fees';
 import { daysAgoDateKey } from '../news/tehran-date';
 import { foldFa, tokenizeMarketQuestion } from '../market/tehran-chat';
-import { effectiveCashRial, unitAvgBuyPrice } from './buy-price';
+import { depositInterestRial, effectiveCashRial, replayAverageBuys, unitAvgBuyPrice } from './buy-price';
 import { visibleInstrumentsWhere, MarketService } from '../market/market.service';
 import {
   detectQueue,
@@ -302,8 +302,10 @@ export class PortfoliosService {
   private async enrichPortfolioMarketFields<
     T extends {
       cashRial: number;
+      createdAt: Date;
       snapshots: Array<{
         kind?: string;
+        createdAt: Date;
         items: Array<{
           symbol: string;
           quantity: number;
@@ -311,15 +313,72 @@ export class PortfoliosService {
           unitPrice: number | null;
           avgBuyPrice?: number | null;
           assetType?: string;
+          instrumentId?: string | null;
         }>;
       }>;
     },
   >(portfolio: T) {
     const fees = await this.tradeFees.read();
-    const universe = await this.buildUniverse();
-    const lastBySymbol = new Map(
-      universe.map((u) => [u.symbol.trim(), u.lastPrice] as const),
+    const heldIds = [
+      ...new Set(
+        portfolio.snapshots.flatMap((snap) =>
+          snap.items.map((item) => item.instrumentId).filter((id): id is string => !!id),
+        ),
+      ),
+    ];
+    const heldSymbols = [
+      ...new Set(portfolio.snapshots.flatMap((snap) => snap.items.map((item) => item.symbol.trim()).filter(Boolean))),
+    ];
+    const held = heldIds.length || heldSymbols.length
+      ? await this.prisma.instrument.findMany({
+          where: {
+            OR: [
+              ...(heldIds.length ? [{ id: { in: heldIds } }] : []),
+              ...(heldSymbols.length ? [{ symbol: { in: heldSymbols } }] : []),
+            ],
+          },
+          select: {
+            id: true,
+            symbol: true,
+            priceBars: { orderBy: { tradeDate: 'desc' }, take: 1, select: { lastPrice: true, closePrice: true } },
+          },
+        })
+      : [];
+    const lastById = new Map(
+      held.map((row) => [row.id, row.priceBars[0]?.lastPrice ?? row.priceBars[0]?.closePrice ?? null] as const),
     );
+    const lastBySymbol = new Map(
+      held.map((row) => [row.symbol.trim(), row.priceBars[0]?.lastPrice ?? row.priceBars[0]?.closePrice ?? null] as const),
+    );
+    const [spotGold, spotUsd, macros] = await Promise.all([
+      this.prisma.spotPriceDaily.findFirst({
+        where: { goldGramRial: { gt: 0 } },
+        orderBy: { asOfDate: 'desc' },
+        select: { goldGramRial: true },
+      }),
+      this.prisma.spotPriceDaily.findFirst({
+        where: { usdIrr: { gt: 0 } },
+        orderBy: { asOfDate: 'desc' },
+        select: { usdIrr: true },
+      }),
+      this.prisma.macroSnapshot.findMany({
+        where: { interestRatePct: { not: null } },
+        orderBy: { asOfDate: 'asc' },
+        select: { asOfDate: true, interestRatePct: true },
+      }),
+    ]);
+    if (spotGold?.goldGramRial) lastBySymbol.set('PHYSICAL_GOLD', spotGold.goldGramRial);
+    if (spotUsd?.usdIrr) lastBySymbol.set('PHYSICAL_USD', spotUsd.usdIrr);
+    const chronological = [...portfolio.snapshots].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+    const replayedAvg = replayAverageBuys(chronological);
+    const rates = macros
+      .filter((row) => row.interestRatePct != null && Number.isFinite(row.interestRatePct))
+      .map((row) => ({ asOfDate: row.asOfDate, interestRatePct: row.interestRatePct as number }));
+    const depositInterest = depositInterestRial(chronological, new Date(), rates);
+    const latestDeposit = chronological[chronological.length - 1]?.items.find((item) => item.assetType === AssetType.DEPOSIT);
+    const depositPrincipal = latestDeposit
+      ? Math.max(Number(latestDeposit.amountRial) || 0, Number(latestDeposit.quantity) || 0)
+      : 0;
     const optionSymbols = [
       ...new Set(
         portfolio.snapshots.flatMap((snap) =>
@@ -347,8 +406,10 @@ export class PortfoliosService {
     );
 
     const latestSnap = portfolio.snapshots[0];
+    const formedAt = chronological[0]?.createdAt ?? portfolio.createdAt;
     return {
       ...portfolio,
+      formedAt,
       cashRial: effectiveCashRial(portfolio.cashRial, latestSnap),
       snapshots: portfolio.snapshots.map((snap) => ({
         ...snap,
@@ -356,23 +417,35 @@ export class PortfoliosService {
           .filter((item) => !(item.assetType === AssetType.OPTION && expiredOptions.has(item.symbol.trim())))
           .map((item) => {
           const lastPrice =
+            (item.instrumentId ? lastById.get(item.instrumentId) : null) ??
             lastBySymbol.get(item.symbol.trim()) ??
             (item.unitPrice != null && item.unitPrice > 0 ? item.unitPrice : null);
+          const replayed = replayedAvg.get(`${item.assetType ?? ''}|${item.symbol.trim()}`);
           const avgBuyPrice = unitAvgBuyPrice({
-            avgBuyPrice: item.avgBuyPrice,
+            avgBuyPrice: replayed ?? item.avgBuyPrice,
             unitPrice: item.unitPrice != null && item.unitPrice > 0 ? item.unitPrice : lastPrice,
             quantity: item.quantity,
             amountRial: item.amountRial,
           }) ?? lastPrice;
           const qty = Number(item.quantity) || 0;
-          const costBasisRial =
-            avgBuyPrice != null && qty > 0 ? avgBuyPrice * qty : Number(item.amountRial) || 0;
-          const marketValueRial =
-            lastPrice != null && qty > 0 ? lastPrice * qty : Number(item.amountRial) || 0;
-          const grossPnl =
-            avgBuyPrice != null && lastPrice != null ? (lastPrice - avgBuyPrice) * qty : null;
+          const deposit = item.assetType === AssetType.DEPOSIT;
+          const costBasisRial = deposit
+            ? Math.max(Number(item.amountRial) || 0, qty)
+            : avgBuyPrice != null && qty > 0
+              ? avgBuyPrice * qty
+              : Number(item.amountRial) || 0;
+          const marketValueRial = deposit
+            ? costBasisRial + (depositPrincipal > 0 ? depositInterest * (costBasisRial / depositPrincipal) : 0)
+            : lastPrice != null && qty > 0
+              ? lastPrice * qty
+              : Number(item.amountRial) || 0;
+          const grossPnl = deposit
+            ? marketValueRial - costBasisRial
+            : avgBuyPrice != null && lastPrice != null
+              ? (lastPrice - avgBuyPrice) * qty
+              : null;
           const feeRial =
-            grossPnl == null
+            grossPnl == null || deposit
               ? 0
               : Math.round(holdingFeeRial(fees, item.assetType, costBasisRial, marketValueRial));
           const pnlRial = grossPnl == null ? 0 : Math.round(grossPnl - feeRial);
@@ -1095,7 +1168,10 @@ export class PortfoliosService {
   ) {
     const portfolio = await this.get(userId, portfolioId);
     const universe = await this.attachMissingPrices(await this.buildUniverse(), out.items ?? []);
-    const items = this.materializeItems(out.items ?? [], portfolio.capitalRial, universe);
+    const items = this.carryAverageBuys(
+      this.materializeItems(out.items ?? [], portfolio.capitalRial, universe),
+      portfolio.snapshots[0]?.items ?? [],
+    );
     const totalValueRial = items.reduce((s, i) => s + i.amountRial, 0);
     const target = out.systemOne ? builtClassTarget(items, portfolio.capitalRial) : null;
     const cashRial = items
@@ -2511,6 +2587,28 @@ summaryFa و نقاط قوت و ضعف گزارش وضعیت سبد هستند �
     return this.rebalance(userId, portfolioId, 'بازچینش پس از تغییر نقد/فروش', { skipBilling: true });
   }
 
+  /** میانگین خرید نسخهٔ تازه را از خریدهای قبلی نگه می‌دارد؛ خرید اضافه با قیمت همان روز میانگین را عوض می‌کند. */
+  private carryAverageBuys<
+    T extends { symbol: string; assetType: AssetType; quantity: number; unitPrice: number; avgBuyPrice: number },
+  >(
+    rows: T[],
+    previous: Array<{ symbol: string; assetType?: string; quantity: number; avgBuyPrice?: number | null; unitPrice?: number | null }>,
+  ): T[] {
+    return rows.map((row) => {
+      const prev = previous.find(
+        (item) => item.symbol.trim() === row.symbol.trim() && (!item.assetType || item.assetType === row.assetType),
+      );
+      const prevQty = Number(prev?.quantity) || 0;
+      const prevAvg = prev?.avgBuyPrice && prev.avgBuyPrice > 0 ? prev.avgBuyPrice : prev?.unitPrice;
+      if (!prev || !(prevQty > 0) || !(prevAvg && prevAvg > 0)) return { ...row, avgBuyPrice: row.unitPrice };
+      if (row.quantity > prevQty + 1e-9) {
+        const added = row.quantity - prevQty;
+        return { ...row, avgBuyPrice: (prevQty * prevAvg + added * row.unitPrice) / row.quantity };
+      }
+      return { ...row, avgBuyPrice: prevAvg };
+    });
+  }
+
   private materializeItems(
     items: Array<{ symbol: string; assetType: AssetType; weightPct: number; reasonFa: string }>,
     capital: number,
@@ -2771,7 +2869,6 @@ summaryFa و نقاط قوت و ضعف گزارش وضعیت سبد هستند �
   private async buildUniverse() {
     const instruments = await this.prisma.instrument.findMany({
       where: { isActive: true, assetType: { not: AssetType.INDEX }, ...(await visibleInstrumentsWhere(this.prisma)) },
-      take: 200,
       include: { priceBars: { orderBy: { tradeDate: 'desc' }, take: 1 } },
     });
     const [macro, spot] = await Promise.all([
@@ -2782,8 +2879,17 @@ summaryFa و نقاط قوت و ضعف گزارش وضعیت سبد هستند �
       (spot?.usdIrr && spot.usdIrr > 0 ? spot.usdIrr : null) ??
       (macro?.usdIrr && macro.usdIrr > 0 ? macro.usdIrr : null) ??
       600000;
-    const goldGramRial =
-      spot?.goldGramRial && spot.goldGramRial > 0 ? spot.goldGramRial : usdIrr * 75;
+    const goldSpot =
+      spot?.goldGramRial && spot.goldGramRial > 0
+        ? spot.goldGramRial
+        : (
+            await this.prisma.spotPriceDaily.findFirst({
+              where: { goldGramRial: { gt: 0 } },
+              orderBy: { asOfDate: 'desc' },
+              select: { goldGramRial: true },
+            })
+          )?.goldGramRial;
+    const goldGramRial = goldSpot && goldSpot > 0 ? goldSpot : usdIrr * 75;
 
     const list = instruments.map((i) => ({
       id: i.id,

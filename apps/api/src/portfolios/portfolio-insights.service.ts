@@ -4,7 +4,8 @@ import * as XLSX from 'xlsx';
 import { PrismaService } from '../prisma/prisma.service';
 import { CodalService } from '../market/codal.service';
 import { PortfoliosService } from './portfolios.service';
-import { effectiveCashRial } from './buy-price';
+import { depositInterestRial, effectiveCashRial } from './buy-price';
+import { jalaliDateTimeToDate, jalaliMonthDays, jalaliOf } from '../fundamentals/codal-statements';
 
 const DAY_MS = 86_400_000;
 /** حداکثر نمادهایی که برای رویدادهای کدال خوانده می‌شود */
@@ -75,6 +76,18 @@ function codalKind(title: string): CodalEventKind | null {
   return null;
 }
 
+/** همان روز، چند ماه شمسی قبل. اگر آن ماه آن روز را نداشته باشد، آخرین روز همان ماه. */
+function shiftShamsiMonths(at: Date, monthsBack: number): Date {
+  const j = jalaliOf(at);
+  const total = j.jy * 12 + (j.jm - 1) - monthsBack;
+  const jy = Math.floor(total / 12);
+  const jm = (total % 12) + 1;
+  const jd = Math.min(j.jd, jalaliMonthDays(jy, jm));
+  return (
+    jalaliDateTimeToDate(`${jy}/${String(jm).padStart(2, '0')}/${String(jd).padStart(2, '0')} 12:00:00`) ?? at
+  );
+}
+
 function pct(from: number, to: number): number | null {
   if (!(from > 0) || !Number.isFinite(to)) return null;
   return Math.round(((to - from) / from) * 1000) / 10;
@@ -127,19 +140,26 @@ export class PortfolioInsightsService {
     }));
     const now = new Date();
     const formedAt = snaps[0]?.createdAt ?? portfolio.createdAt;
-    const priceFrom = new Date(Math.min(formedAt.getTime(), now.getTime() - 365 * DAY_MS) - 45 * DAY_MS);
-    const prices = await this.loadPriceBook(snaps, priceFrom);
+    const prices = await this.loadPriceBook(snaps);
     const latestSnap = snaps[snaps.length - 1];
+    const depositInterest = depositInterestRial(
+      snaps.map((snap) => ({ createdAt: snap.createdAt, items: snap.items })),
+      now,
+      prices.rates,
+    );
     const mix = this.currentMix(
       latestSnap?.items ?? [],
       effectiveCashRial(portfolio.cashRial, latestSnap),
       prices,
       now,
+      depositInterest,
     );
+    const quarterAt = shiftShamsiMonths(formedAt, 3);
+    const yearAt = shiftShamsiMonths(formedAt, 12);
     const rows = [
       this.backtestRow('formed', 'از روز تشکیل سبد', formedAt, mix, prices, now),
-      this.backtestRow('quarter', 'اگر سه ماه پیش تشکیل شده بود', new Date(now.getTime() - 90 * DAY_MS), mix, prices, now),
-      this.backtestRow('year', 'اگر یک سال پیش تشکیل شده بود', new Date(now.getTime() - 365 * DAY_MS), mix, prices, now),
+      this.backtestRow('quarter', 'اگر سه ماه پیش از تشکیل، همین سبد خریده شده بود', quarterAt, mix, prices, now),
+      this.backtestRow('year', 'اگر یک سال پیش از تشکیل، همین سبد خریده شده بود', yearAt, mix, prices, now),
     ];
     return {
       noteFa:
@@ -156,6 +176,7 @@ export class PortfolioInsightsService {
     cashRial: number,
     prices: PriceBook,
     now: Date,
+    depositInterest: number,
   ): { capitalRial: number; slices: Array<TrackItem & { weight: number; cashLike: boolean }> } {
     const slices: Array<TrackItem & { value: number; cashLike: boolean }> = [];
     for (const item of items) {
@@ -163,8 +184,9 @@ export class PortfolioInsightsService {
       const cashLike = item.assetType === AssetType.DEPOSIT;
       const price = cashLike ? 1 : this.itemPrice(item, now, prices) ?? (item.unitPrice && item.unitPrice > 0 ? item.unitPrice : null);
       const qty = qtyOf(item);
+      const principal = cashLike ? Math.max(qty, item.amountRial, 0) : 0;
       const value = cashLike
-        ? Math.max(qty, item.amountRial, 0)
+        ? principal + Math.max(0, depositInterest)
         : price != null && qty > 0
           ? qty * price
           : 0;
@@ -211,6 +233,7 @@ export class PortfolioInsightsService {
     const startValue = mix.capitalRial;
     let endValue = 0;
     let incomplete = false;
+    const missing: string[] = [];
     for (const slice of mix.slices) {
       const allocated = startValue * slice.weight;
       if (!(allocated > 0)) continue;
@@ -222,6 +245,7 @@ export class PortfolioInsightsService {
       const sellPrice = this.itemPrice(slice, now, prices);
       if (buyPrice == null || sellPrice == null || !(buyPrice > 0)) {
         incomplete = true;
+        missing.push(slice.symbol === 'PHYSICAL_GOLD' ? 'طلای فیزیکی' : slice.symbol === 'PHYSICAL_USD' ? 'دلار فیزیکی' : slice.symbol);
         endValue += this.growCash(allocated, startAt, now, prices.rates);
         continue;
       }
@@ -240,6 +264,7 @@ export class PortfolioInsightsService {
       pnlRial,
       pnlPct: pct(startValue, endValue),
       incomplete,
+      missingFa: missing,
     };
   }
 
@@ -305,7 +330,7 @@ export class PortfolioInsightsService {
     return found;
   }
 
-  private async loadPriceBook(snaps: TrackSnap[], from: Date): Promise<PriceBook> {
+  private async loadPriceBook(snaps: TrackSnap[]): Promise<PriceBook> {
     const symbols = [...new Set(snaps.flatMap((snap) => snap.items.map((item) => item.symbol.trim()).filter(Boolean)))];
     const knownIds = [...new Set(snaps.flatMap((snap) => snap.items.map((item) => item.instrumentId).filter((id): id is string => !!id)))];
     const instruments = symbols.length
@@ -318,7 +343,7 @@ export class PortfolioInsightsService {
     const ids = [...new Set([...knownIds, ...instruments.map((row) => row.id)])];
     const bars = ids.length
       ? await this.prisma.priceBar.findMany({
-          where: { instrumentId: { in: ids }, tradeDate: { gte: from } },
+          where: { instrumentId: { in: ids } },
           orderBy: [{ instrumentId: 'asc' }, { tradeDate: 'asc' }],
           select: { instrumentId: true, tradeDate: true, lastPrice: true, closePrice: true },
         })
@@ -332,7 +357,6 @@ export class PortfolioInsightsService {
       byId.set(bar.instrumentId, list);
     }
     const spots = await this.prisma.spotPriceDaily.findMany({
-      where: { asOfDate: { gte: from } },
       orderBy: { asOfDate: 'asc' },
       select: { asOfDate: true, usdIrr: true, goldGramRial: true },
     });
