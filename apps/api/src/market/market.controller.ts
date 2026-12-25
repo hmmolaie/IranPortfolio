@@ -168,8 +168,8 @@ export class MarketController {
   }
 
   @Get('shareholders')
-  shareholdersList() {
-    return this.shareholders.list();
+  shareholdersList(@Query('range') range?: string) {
+    return this.shareholders.list(range);
   }
 
   @Get('shareholders/:id')

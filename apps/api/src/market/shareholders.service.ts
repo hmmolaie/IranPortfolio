@@ -3,8 +3,21 @@ import { AssetType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { fetchMajorHolders } from './shareholders-fetch';
 import { boardSuffixBase, canonicalSymbol } from './symbol-canon';
+import { addIsoDays } from './market-compare';
 
 const SPARK_POINTS = 16;
+const HOLDER_RANGES = ['week', 'month', 'year'] as const;
+type HolderRange = (typeof HOLDER_RANGES)[number];
+const HOLDER_RANGE_DAYS: Record<HolderRange, number> = {
+  week: 7,
+  month: 30,
+  year: 365,
+};
+
+function isHolderRange(value: string | undefined): value is HolderRange {
+  return HOLDER_RANGES.includes(value as HolderRange);
+}
+
 const POOL = 4;
 const RETRY_GAP_MS = 30 * 60 * 1000;
 
@@ -77,13 +90,15 @@ export class ShareholdersService {
     return { items };
   }
 
-  async list() {
+  async list(rangeRaw?: string) {
+    const range: HolderRange = isHolderRange(rangeRaw) ? rangeRaw : 'month';
     const latest = await this.listedInstruments(await this.latestRows());
     const history = await this.listedInstruments(await this.holdingHistory());
     const prices = await this.latestPrices([
       ...new Set([...latest, ...history].map((row) => row.instrumentId)),
     ]);
-    const sparks = this.holderSparks(history, prices);
+    const window = this.sparkWindow(history, range);
+    const sparks = this.holderSparks(history, prices, window.dates);
     const byHolder = new Map<string, { id: string; nameFa: string; stockCount: number; totalRial: number }>();
     for (const row of latest) {
       const current = byHolder.get(row.shareholderId) ?? {
@@ -108,7 +123,7 @@ export class ShareholdersService {
       hemmat: row.totalRial / 1e12,
       spark: sparks.get(row.id) ?? [],
     }));
-    return { items };
+    return { items, range, from: window.from, to: window.to };
   }
 
   async holder(id: string) {
@@ -224,12 +239,23 @@ export class ShareholdersService {
     return saved;
   }
 
+  private sparkWindow(
+    history: Array<{ tradeDate: Date }>,
+    range: HolderRange,
+  ): { dates: string[]; from: string | null; to: string | null } {
+    const allDates = [...new Set(history.map((row) => dayKey(row.tradeDate)))].sort();
+    const to = allDates[allDates.length - 1] ?? null;
+    if (!to) return { dates: [], from: null, to: null };
+    const from = addIsoDays(to, -HOLDER_RANGE_DAYS[range]);
+    return { dates: allDates.filter((date) => date >= from && date <= to), from, to };
+  }
+
   /** ارزش پرتفو با قیمت روز، تا صعود یعنی خرید و نزول یعنی فروش باشد نه نوسان قیمت. */
   private holderSparks(
     history: Array<{ shareholderId: string; instrumentId: string; tradeDate: Date; shares: number }>,
     prices: Map<string, number>,
+    dates: string[],
   ) {
-    const dates = [...new Set(history.map((row) => dayKey(row.tradeDate)))].sort().slice(-SPARK_POINTS);
     const totals = new Map<string, Map<string, number>>();
     for (const row of history) {
       const price = prices.get(row.instrumentId);
