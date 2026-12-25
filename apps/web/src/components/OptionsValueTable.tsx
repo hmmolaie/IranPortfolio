@@ -409,7 +409,7 @@ export function OptionsValueTable({
     const maxDays = parseFilterNumber(applied.maxDays);
     const list = (items ?? []).filter((row) => {
       if (applied.side && row.side !== applied.side) return false;
-      if (text && !row.symbol.includes(text)) return false;
+      if (text && !row.symbol.includes(text) && !(row.underlyingSymbol ?? '').includes(text)) return false;
       const tradeVolume = rowNumber(row.tradeVolume);
       if (applied.listing === 'traded' && !(tradeVolume != null && tradeVolume > 0)) return false;
       const premium = rowNumber(row.premium);
@@ -488,12 +488,12 @@ export function OptionsValueTable({
           <div className="grid grid-cols-2 gap-x-4 gap-y-3 md:grid-cols-4">
             <div className="col-span-2 md:col-span-2">
               <label className="label" htmlFor="opt-q">
-                جستجوی نماد
+                جستجوی نماد یا دارایی پایه
               </label>
               <input
                 id="opt-q"
                 className="input"
-                placeholder="مثلاً ضملی"
+                placeholder="مثلاً ضملی یا فملی"
                 value={draft.q}
                 onChange={(e) => setDraft({ ...draft, q: e.target.value })}
               />

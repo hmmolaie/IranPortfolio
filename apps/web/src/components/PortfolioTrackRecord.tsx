@@ -23,8 +23,8 @@ function PnlText({ rial, pct }: { rial: number; pct: number | null }) {
       {formatRial(rial)}
       {pct != null && (
         <span className="ms-2 text-xs" dir="ltr">
-          {pct > 0 ? '+' : ''}
-          {pct.toLocaleString('fa-IR', { maximumFractionDigits: 1 })}٪
+          ({pct > 0 ? '+' : ''}
+          {pct.toLocaleString('fa-IR', { maximumFractionDigits: 1 })}٪)
         </span>
       )}
     </span>
