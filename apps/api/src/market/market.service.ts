@@ -9,6 +9,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { LlmService } from '../llm/llm.service';
 import { ShareholdersService } from './shareholders.service';
+import { StockBoardService } from './stock-board.service';
 import { AiQuotaExceededException, AiUsageService } from '../ai-usage/ai-usage.service';
 import {
   foldFa,
@@ -428,6 +429,7 @@ export class MarketService implements OnModuleInit {
     private readonly llm: LlmService,
     private readonly aiUsage: AiUsageService,
     private readonly shareholders: ShareholdersService,
+    private readonly stockBoard: StockBoardService,
   ) {}
 
   onModuleInit() {
@@ -2150,7 +2152,18 @@ export class MarketService implements OnModuleInit {
       this.ingestInFlight = false;
     }
     // سهامداران بعد از آزاد شدن اینجست خوانده می‌شوند تا نوبت روزانهٔ بعد به‌خاطر طول این کار جا نماند
-    if (latestDay) void this.refreshShareholders(latestDay);
+    if (latestDay) {
+      void this.refreshShareholders(latestDay);
+      void this.refreshStockBoard(latestDay);
+    }
+  }
+
+  private async refreshStockBoard(dEven: string) {
+    try {
+      await this.stockBoard.ingestDay(dEvenToDate(dEven));
+    } catch (e) {
+      this.logger.warn(`تابلوی سهم: ${(e as Error).message.slice(0, 180)}`);
+    }
   }
 
   private async refreshShareholders(dEven: string) {

@@ -81,19 +81,51 @@ function zoneFa(strategy: Strategy, side: Side, breakeven: number, strike: numbe
   return `اگر قیمت پایه در سررسید کمتر از ${be} باشد این موقعیت در زیان است. از ${be} تا قیمت اعمال ${k} سود دارید و بالاتر از ${k} سود دیگر زیاد نمی‌شود.`;
 }
 
+/** ارزش اختیار در سررسید اگر قیمت پایه همان قیمت فعلی بماند؛ سقف قیمت خرید برای اینکه در سود بماند */
+function expiryValue(side: Side, spot: number, strike: number) {
+  return side === 'CALL' ? Math.max(0, spot - strike) : Math.max(0, strike - spot);
+}
+
+function staySpotFa(side: Side, spot: number, strike: number, premium: number | null) {
+  const value = expiryValue(side, spot, strike);
+  const s = faPrice(spot);
+  if (!(value > 0)) {
+    return `اگر قیمت پایه در سررسید همین ${s} بماند، این اختیار بی‌ارزش سررسید می‌شود. خرید با هر قیمت مثبت در زیان است.`;
+  }
+  const cap = faPrice(value);
+  const paid =
+    premium == null
+      ? ''
+      : premium < value
+        ? ` قیمت فعلی اختیار ${faPrice(premium)} است و در این حالت سود دارد.`
+        : premium > value
+          ? ` قیمت فعلی اختیار ${faPrice(premium)} است و در این حالت زیان دارد.`
+          : ` قیمت فعلی اختیار ${faPrice(premium)} است و در این حالت سربه‌سر است.`;
+  return `اگر قیمت پایه در سررسید همین ${s} بماند، خرید این اختیار تا کمتر از ${cap} ریال در سود است. خرید ${cap} ریال سربه‌سر است و خرید گران‌تر زیان می‌دهد.${paid}`;
+}
+
 function Field({
   label,
   value,
   onChange,
+  readOnly,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
+  readOnly?: boolean;
 }) {
   return (
     <label className="block text-sm">
       <span className="label">{label}</span>
-      <input className="input" dir="ltr" inputMode="decimal" value={value} onChange={(e) => onChange(e.target.value)} />
+      <input
+        className={`input ${readOnly ? 'bg-navy-50 text-navy-800/80' : ''}`}
+        dir="ltr"
+        inputMode="decimal"
+        value={value}
+        readOnly={readOnly}
+        onChange={(e) => onChange(e.target.value)}
+      />
     </label>
   );
 }
@@ -115,17 +147,16 @@ export function OptionPayoffCalculator({
   const [strike, setStrike] = useState(str(initial?.strike));
   const [premium, setPremium] = useState(str(initial?.premium));
   const [spot, setSpot] = useState(str(initial?.spot));
-  const [size, setSize] = useState(str(initial?.size, '1000'));
-  const [contracts, setContracts] = useState('1');
   const symbol = initial?.symbol ?? null;
   const underlying = initial?.underlying ?? null;
   const chartId = useId().replace(/:/g, '');
+  const strikeLocked = Boolean(embedded && parseNum(str(initial?.strike)) != null);
+  const sideLocked = Boolean(embedded && initial?.side);
 
   const effectiveSide: Side = STRATEGY_FA[strategy].side ?? side;
   const K = parseNum(strike);
   const P = parseNum(premium);
   const S0 = parseNum(spot);
-  const unit = (parseNum(size) ?? 1) * Math.max(1, parseNum(contracts) ?? 1);
 
   const calc = useMemo(() => {
     if (K == null || !(K > 0) || P == null || P < 0 || S0 == null || !(S0 > 0)) return null;
@@ -153,12 +184,13 @@ export function OptionPayoffCalculator({
     const maxProfit =
       strategy === 'covered_call' ? K - S0 + P : strategy === 'long' && effectiveSide === 'PUT' ? K - P : null;
     const atSpot = payoff(strategy, effectiveSide, S0, K, P, S0);
-    return { pts, minPnl, maxPnl, lo, hi, breakeven, maxLoss, maxProfit, atSpot, strike: K, spot: S0 };
+    const stayValue = expiryValue(effectiveSide, S0, K);
+    return { pts, minPnl, maxPnl, lo, hi, breakeven, maxLoss, maxProfit, atSpot, strike: K, spot: S0, stayValue };
   }, [K, P, S0, strategy, effectiveSide]);
 
   const W = 680;
   const H = 320;
-  const pad = { l: 62, r: 16, t: 28, b: 36 };
+  const pad = { l: 62, r: 16, t: 40, b: 36 };
   const xAt = (S: number) => (calc ? pad.l + ((S - calc.lo) / (calc.hi - calc.lo)) * (W - pad.l - pad.r) : 0);
   const yAt = (v: number) => {
     if (!calc) return 0;
@@ -183,7 +215,7 @@ export function OptionPayoffCalculator({
           <h1 className="text-3xl font-bold">ماشین‌حساب استراتژی اختیار</h1>
         )}
         <p className="mt-2 text-sm text-navy-800/65">
-          سود و زیان در روز سررسید برای قیمت‌های مختلف دارایی پایه{symbol ? ` · ${symbol}` : ''}
+          سود و زیان یک واحد در روز سررسید برای قیمت‌های مختلف دارایی پایه{symbol ? ` · ${symbol}` : ''}
           {underlying ? ` روی ${underlying}` : ''}. کارمزد و مالیات در این محاسبه نیست و نتیجه توصیهٔ معامله نیست.
         </p>
       </div>
@@ -204,7 +236,7 @@ export function OptionPayoffCalculator({
           ))}
         </div>
         <p className="text-sm leading-7 text-navy-800/70">{STRATEGY_FA[strategy].help}</p>
-        {strategy === 'long' && (
+        {strategy === 'long' && !sideLocked && (
           <div className="flex gap-2">
             {(['CALL', 'PUT'] as Side[]).map((s) => (
               <button
@@ -218,12 +250,10 @@ export function OptionPayoffCalculator({
             ))}
           </div>
         )}
-        <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
-          <Field label="قیمت اعمال" value={strike} onChange={setStrike} />
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Field label="قیمت اعمال" value={strike} onChange={setStrike} readOnly={strikeLocked} />
           <Field label="قیمت اختیار" value={premium} onChange={setPremium} />
           <Field label="قیمت فعلی پایه" value={spot} onChange={setSpot} />
-          <Field label="اندازهٔ قرارداد" value={size} onChange={setSize} />
-          <Field label="تعداد قرارداد" value={contracts} onChange={setContracts} />
         </div>
       </section>
 
@@ -239,25 +269,28 @@ export function OptionPayoffCalculator({
             <div>
               <div className="text-xs text-navy-800/55">بیشترین زیان</div>
               <div className="mt-1 text-lg font-semibold text-red-700">
-                {calc.maxLoss == null ? 'تا افت کامل سهم' : formatNum(Math.round(calc.maxLoss * unit))}
+                {calc.maxLoss == null ? 'تا افت کامل سهم' : formatNum(Math.round(calc.maxLoss))}
               </div>
             </div>
             <div>
               <div className="text-xs text-navy-800/55">بیشترین سود</div>
               <div className="mt-1 text-lg font-semibold text-emerald-700">
-                {calc.maxProfit == null ? 'نامحدود' : formatNum(Math.round(calc.maxProfit * unit))}
+                {calc.maxProfit == null ? 'نامحدود' : formatNum(Math.round(calc.maxProfit))}
               </div>
             </div>
           </div>
+          <p className="rounded-xl bg-navy-50 px-4 py-3 text-sm leading-7 text-navy-900">
+            {staySpotFa(effectiveSide, calc.spot, calc.strike, P)}
+          </p>
           <p className="text-sm leading-7 text-navy-900">
             {zoneFa(strategy, effectiveSide, calc.breakeven, calc.strike, strategy === 'protective_put' ? calc.maxLoss : null)}
           </p>
           <p className="text-sm text-navy-800/75">
-            اگر سررسید امروز بود و قیمت پایه همین {faPrice(calc.spot)} می‌ماند، نتیجه{' '}
+            اگر سررسید امروز بود و قیمت پایه همین {faPrice(calc.spot)} می‌ماند، نتیجه برای یک واحد{' '}
             <span className={calc.atSpot > 0 ? 'font-semibold text-emerald-700' : calc.atSpot < 0 ? 'font-semibold text-red-700' : 'font-semibold'}>
               {calc.atSpot > 0 ? 'سود' : calc.atSpot < 0 ? 'زیان' : 'سربه‌سر'}
             </span>
-            {calc.atSpot !== 0 ? ` ${formatNum(Math.round(Math.abs(calc.atSpot) * unit))} ریال` : ''} است.
+            {calc.atSpot !== 0 ? ` ${formatNum(Math.round(Math.abs(calc.atSpot)))} ریال` : ''} است.
           </p>
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-navy-800/70">
             <span className="inline-flex items-center gap-1.5">
@@ -316,7 +349,7 @@ export function OptionPayoffCalculator({
                     stroke="rgba(11,31,58,0.45)"
                     strokeDasharray="3 3"
                   />
-                  <text x={xAt(calc.strike)} y={16} textAnchor="middle" fontSize={10} className="fill-navy-800/75">
+                  <text x={xAt(calc.strike)} y={14} textAnchor="middle" fontSize={10} className="fill-navy-800/75">
                     اعمال {faPrice(calc.strike)}
                   </text>
                 </>
@@ -337,6 +370,18 @@ export function OptionPayoffCalculator({
                 </>
               )}
               <line x1={xAt(calc.spot)} x2={xAt(calc.spot)} y1={pad.t} y2={H - pad.b} stroke="rgba(168,137,62,0.9)" strokeWidth={1.5} />
+              <text x={xAt(calc.spot)} y={28} textAnchor="middle" fontSize={10} fill="#8a6230">
+                فعلی {faPrice(calc.spot)}
+              </text>
+              <text
+                x={Math.min(W - pad.r - 4, Math.max(pad.l + 4, xAt(calc.spot)))}
+                y={Math.max(pad.t + 14, yAt(calc.atSpot) - 8)}
+                textAnchor="middle"
+                fontSize={10}
+                className="fill-navy-900"
+              >
+                {calc.stayValue > 0 ? `سقف خرید ${faPrice(calc.stayValue)}` : 'خرید در این قیمت زیان است'}
+              </text>
               <path d={linePath} fill="none" stroke="#065f46" strokeWidth={2.25} clipPath={`url(#${chartId}-profit)`} />
               <path d={linePath} fill="none" stroke="#b91c1c" strokeWidth={2.25} clipPath={`url(#${chartId}-loss)`} />
               <text x={pad.l} y={H - 8} textAnchor="start" fontSize={10} className="fill-navy-800/60">
@@ -350,15 +395,16 @@ export function OptionPayoffCalculator({
               </text>
               {[calc.minPnl, 0, calc.maxPnl].map((v) => (
                 <text key={v} x={pad.l - 6} y={yAt(v) + 3} textAnchor="end" fontSize={10} className="fill-navy-800/60">
-                  {Math.round(v * unit).toLocaleString('fa-IR')}
+                  {Math.round(v).toLocaleString('fa-IR')}
                 </text>
               ))}
             </svg>
           </div>
           <p className="text-xs leading-6 text-navy-800/55">
             محور افقی قیمت دارایی پایه در روز سررسید است؛ سمت چپ قیمت پایین‌تر و سمت راست قیمت بالاتر. محور عمودی سود یا
-            زیان کل به ریال برای {formatNum(unit)} واحد است. بالای خط صفر سود و پایین آن زیان است. خط پررنگ سربه‌سر، خط
-            چین قیمت اعمال، و خط طلایی قیمت فعلی پایه است.
+            زیان یک واحد به ریال است. بالای خط صفر سود و پایین آن زیان است. خط پررنگ سربه‌سر، خط چین قیمت اعمال، و خط
+            طلایی قیمت فعلی پایه است. روی خط طلایی نوشته شده اگر پایه در سررسید همین‌جا بماند، خرید اختیار تا چه قیمتی در
+            سود است.
           </p>
         </section>
       )}

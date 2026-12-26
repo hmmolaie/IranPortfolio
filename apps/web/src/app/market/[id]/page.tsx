@@ -9,6 +9,7 @@ import { OptionsTableRow, OptionsValueTable } from '@/components/OptionsValueTab
 import { CodalNotices } from '@/components/CodalNotices';
 import { FinancialStatements } from '@/components/FinancialStatements';
 import { OptionPayoffCalculator } from '@/components/OptionPayoffCalculator';
+import { StockInsightPanel, type StockBoard } from '@/components/StockInsightPanel';
 import { WeightSparkline } from '@/components/WeightSparkline';
 import clsx from 'clsx';
 import { formatShamsiDate } from '@/lib/shamsi-date';
@@ -394,6 +395,7 @@ export default function MarketInstrumentPage() {
   const [profileBusy, setProfileBusy] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [holders, setHolders] = useState<StockHolder[]>([]);
+  const [board, setBoard] = useState<StockBoard | null>(null);
 
   useEffect(() => {
     if (!getToken()) {
@@ -418,6 +420,9 @@ export default function MarketInstrumentPage() {
     api<{ items: StockHolder[] }>(`/market/instruments/${id}/shareholders`)
       .then((data) => setHolders(data.items))
       .catch(() => setHolders([]));
+    api<StockBoard>(`/market/instruments/${id}/board`)
+      .then(setBoard)
+      .catch(() => setBoard(null));
     api<CompanyProfile>(`/market/instruments/${id}/profile`)
       .then(setProfile)
       .catch(() => setProfile(null));
@@ -599,6 +604,8 @@ export default function MarketInstrumentPage() {
           )}
         </section>
       )}
+
+      {inst.assetType !== 'OPTION' && <StockInsightPanel board={board} />}
 
       <div className="bg-transparent">
         <InteractiveChart

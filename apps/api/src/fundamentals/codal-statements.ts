@@ -138,7 +138,7 @@ export function codalHostUrl(raw: string, siteUrl: string): string | null {
 }
 
 /** همان پارامترهای فیلتر صفحهٔ ReportList.aspx که ادمین داده؛ فقط بازهٔ تاریخ و صفحه عوض می‌شود */
-function filterParams(fromFa: string, toFa: string, page: number): Array<[string, string]> {
+function filterParams(fromFa: string, toFa: string, page: number, category = '1', unaudited = false, length = '12'): Array<[string, string]> {
   return [
     ['search', 'true'],
     ['LetterType', '-1'],
@@ -147,15 +147,15 @@ function filterParams(fromFa: string, toFa: string, page: number): Array<[string
     ['AuditorRef', '-1'],
     ['PageNumber', String(page)],
     ['Audited', 'true'],
-    ['NotAudited', 'false'],
-    ['IsNotAudited', 'false'],
+    ['NotAudited', unaudited ? 'true' : 'false'],
+    ['IsNotAudited', unaudited ? 'true' : 'false'],
     ['Childs', 'false'],
     ['Mains', 'true'],
     ['Publisher', 'false'],
     ['CompanyState', '0'],
     ['ReportingType', '-1'],
-    ['Length', '12'],
-    ['Category', '1'],
+    ['Length', length],
+    ['Category', category],
     ['CompanyType', '-1'],
     ['Consolidatable', 'true'],
     ['NotConsolidatable', 'true'],
@@ -178,9 +178,12 @@ export async function fetchCodalStatementPage(
   toFa: string,
   page: number,
   source: CodalSource,
+  category = '1',
+  unaudited = false,
+  length = '12',
 ): Promise<CodalStatementPage> {
   const url = new URL(source.searchApiUrl);
-  for (const [k, v] of filterParams(fromFa, toFa, page)) url.searchParams.set(k, v);
+  for (const [k, v] of filterParams(fromFa, toFa, page, category, unaudited, length)) url.searchParams.set(k, v);
   const res = await fetch(url, {
     headers: { 'User-Agent': UA, Accept: 'application/json', Referer: `${source.codalSiteUrl}/` },
     signal: AbortSignal.timeout(30_000),

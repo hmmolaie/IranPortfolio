@@ -18,6 +18,7 @@ import { MarketService } from './market.service';
 import { CodalService } from './codal.service';
 import { CompanyProfileService } from './company-profile.service';
 import { ShareholdersService } from './shareholders.service';
+import { StockBoardService } from './stock-board.service';
 import { UsersService } from '../users/users.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminGuard } from '../auth/admin.guard';
@@ -56,6 +57,7 @@ export class MarketController {
     private readonly codal: CodalService,
     private readonly profiles: CompanyProfileService,
     private readonly shareholders: ShareholdersService,
+    private readonly stockBoard: StockBoardService,
   ) {}
 
   @Get('quotes')
@@ -198,6 +200,11 @@ export class MarketController {
     const data = await this.codal.getNotices(id);
     if (!data) throw new NotFoundException('نماد یافت نشد');
     return data;
+  }
+
+  @Get('instruments/:id/board')
+  board(@Param('id') id: string) {
+    return this.stockBoard.forInstrument(id);
   }
 
   @Get('instruments/:id/history')
