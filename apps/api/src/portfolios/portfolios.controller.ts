@@ -22,8 +22,10 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Max,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -155,6 +157,24 @@ class EditItemDto {
   @IsNumber()
   @Min(0)
   amountRial?: number;
+}
+
+class ItemLimitsDto {
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.1)
+  @Max(90)
+  stopLossPct?: number | null;
+
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.1)
+  @Max(90)
+  takeProfitPct?: number | null;
 }
 
 class CashDto {
@@ -412,6 +432,16 @@ export class PortfoliosController {
     @Body() dto: AddItemDto,
   ) {
     return this.portfolios.addItem(req.user.userId, id, dto);
+  }
+
+  @Patch(':id/items/:symbol/limits')
+  setItemLimits(
+    @Req() req: { user: { userId: string } },
+    @Param('id') id: string,
+    @Param('symbol') symbol: string,
+    @Body() dto: ItemLimitsDto,
+  ) {
+    return this.portfolios.setItemLimits(req.user.userId, id, decodeURIComponent(symbol), dto);
   }
 
   @Patch(':id/items/:symbol')

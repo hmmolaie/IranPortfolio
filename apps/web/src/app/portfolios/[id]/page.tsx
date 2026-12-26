@@ -31,6 +31,11 @@ type Item = {
   marketValueRial?: number | null;
   feeRial?: number | null;
   pnlRial?: number | null;
+  stopLossPct?: number | null;
+  takeProfitPct?: number | null;
+  effectiveStopLossPct?: number | null;
+  effectiveTakeProfitPct?: number | null;
+  limitSignal?: 'take' | 'stop' | null;
 };
 
 type Snapshot = {
@@ -159,6 +164,7 @@ export default function PortfolioDetailPage() {
   const [newQty, setNewQty] = useState('');
   const [newAmount, setNewAmount] = useState('');
   const [edits, setEdits] = useState<Record<string, HoldingEdit>>({});
+  const [limitEdits, setLimitEdits] = useState<Record<string, { stop: string; take: string }>>({});
 
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [hedge, setHedge] = useState<HedgeResult | null>(null);
@@ -351,6 +357,57 @@ export default function PortfolioDetailPage() {
       });
       await load();
       toast.success('موقعیت به‌روز شد.');
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  function limitValue(item: Item, side: 'stop' | 'take') {
+    const draft = limitEdits[item.symbol];
+    if (draft) return side === 'stop' ? draft.stop : draft.take;
+    const stored = side === 'stop' ? item.stopLossPct : item.takeProfitPct;
+    return stored != null ? String(stored) : '';
+  }
+
+  function patchLimit(item: Item, side: 'stop' | 'take', value: string) {
+    const clean = value.replace(/[^\d.]/g, '');
+    setLimitEdits((prev) => ({
+      ...prev,
+      [item.symbol]: {
+        stop: side === 'stop' ? clean : prev[item.symbol]?.stop ?? limitValue(item, 'stop'),
+        take: side === 'take' ? clean : prev[item.symbol]?.take ?? limitValue(item, 'take'),
+      },
+    }));
+  }
+
+  async function saveLimits(item: Item) {
+    const parse = (raw: string) => {
+      const text = raw.trim();
+      if (!text) return null;
+      const n = Number(text);
+      return Number.isFinite(n) ? n : Number.NaN;
+    };
+    const stopLossPct = parse(limitValue(item, 'stop'));
+    const takeProfitPct = parse(limitValue(item, 'take'));
+    if (Number.isNaN(stopLossPct) || Number.isNaN(takeProfitPct)) {
+      toast.error('حد سود و حد ضرر را درست وارد کنید.');
+      return;
+    }
+    setBusy(`limit:${item.symbol}`);
+    try {
+      await api(`/portfolios/${id}/items/${encodeURIComponent(item.symbol)}/limits`, {
+        method: 'PATCH',
+        body: JSON.stringify({ stopLossPct, takeProfitPct }),
+      });
+      setLimitEdits((prev) => {
+        const next = { ...prev };
+        delete next[item.symbol];
+        return next;
+      });
+      await load();
+      toast.success('حد سود و حد ضرر ذخیره شد.');
     } catch (err) {
       toast.error((err as Error).message);
     } finally {
@@ -912,7 +969,8 @@ export default function PortfolioDetailPage() {
             <p className="mb-3 text-xs leading-6 text-navy-800/60">
               در هر ردیف تعداد یا مبلغ را عوض کنید و ذخیره کنید. فیلد دیگر از آخرین قیمت دیتابیس حساب
               می‌شود. وزن٪ فقط نمایشی است. سود و زیان پس از کسر کارمزد خرید روی بهای تمام‌شده و
-              کارمزد فروش روی ارزش روز است.
+              کارمزد فروش روی ارزش روز است. حد سود و حد ضرر خالی یعنی همان درصد تنظیمات کاربر.
+              ردیف سبز یعنی قیمت به حد سود رسیده و ردیف قرمز یعنی به حد ضرر رسیده؛ هر دو سیگنال فروش‌اند.
             </p>
             <table className="w-full text-sm">
               <thead>
@@ -925,7 +983,9 @@ export default function PortfolioDetailPage() {
                   <th className="py-2 pe-2 font-medium">میانگین خرید</th>
                   <th className="py-2 pe-2 font-medium">آخرین قیمت</th>
                   <th className="py-2 pe-2 font-medium">کارمزد</th>
-                  <th className="py-2 font-medium">سود/زیان</th>
+                  <th className="py-2 pe-2 font-medium">سود/زیان</th>
+                  <th className="w-[4.5rem] py-2 pe-2 font-medium">حد سود٪</th>
+                  <th className="w-[4.5rem] py-2 font-medium">حد ضرر٪</th>
                 </tr>
               </thead>
               <tbody>
@@ -937,9 +997,17 @@ export default function PortfolioDetailPage() {
                   const pnl = i.pnlRial ?? (avg != null && last != null ? (last - avg) * i.quantity - fee : 0);
                   const edit = rowEdit(i);
                   const rowBusy = busy === `edit:${i.symbol}`;
+                  const limitBusy = busy === `limit:${i.symbol}`;
+                  const stock = i.assetType === AssetType.STOCK;
+                  const rowTone =
+                    i.limitSignal === 'take'
+                      ? 'bg-emerald-50'
+                      : i.limitSignal === 'stop'
+                        ? 'bg-red-50'
+                        : '';
                   return (
                     <Fragment key={i.id}>
-                      <tr className="align-top">
+                      <tr className={`align-top ${rowTone}`}>
                         <td className="py-2 pe-2 text-xs font-medium whitespace-nowrap">{i.symbol}</td>
                         <td className="py-2 pe-2 text-xs text-navy-800/60">
                           {ASSET_TYPE_LABELS_FA[i.assetType as AssetType] ?? i.assetType}
@@ -985,9 +1053,41 @@ export default function PortfolioDetailPage() {
                         >
                           {formatRial(pnl)}
                         </td>
+                        <td className="py-2 pe-2">
+                          {stock ? (
+                            <input
+                              className="input !w-[4.25rem] !px-2 !py-1 text-xs tabular-nums"
+                              dir="ltr"
+                              inputMode="decimal"
+                              value={limitValue(i, 'take')}
+                              placeholder={String(i.effectiveTakeProfitPct ?? 20)}
+                              disabled={!!busy}
+                              onChange={(e) => patchLimit(i, 'take', e.target.value)}
+                              aria-label={`حد سود ${i.symbol}`}
+                            />
+                          ) : (
+                            <span className="text-xs text-navy-800/40">—</span>
+                          )}
+                        </td>
+                        <td className="py-2">
+                          {stock ? (
+                            <input
+                              className="input !w-[4.25rem] !px-2 !py-1 text-xs tabular-nums"
+                              dir="ltr"
+                              inputMode="decimal"
+                              value={limitValue(i, 'stop')}
+                              placeholder={String(i.effectiveStopLossPct ?? 20)}
+                              disabled={!!busy}
+                              onChange={(e) => patchLimit(i, 'stop', e.target.value)}
+                              aria-label={`حد ضرر ${i.symbol}`}
+                            />
+                          ) : (
+                            <span className="text-xs text-navy-800/40">—</span>
+                          )}
+                        </td>
                       </tr>
-                      <tr className="border-b border-navy-900/5">
-                        <td colSpan={9} className="pb-2 pt-0">
+                      <tr className={`border-b border-navy-900/5 ${rowTone}`}>
+                        <td colSpan={11} className="pb-2 pt-0">
                           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                             <button
                               type="button"
@@ -997,6 +1097,16 @@ export default function PortfolioDetailPage() {
                             >
                               {rowBusy ? '...' : 'ذخیره'}
                             </button>
+                            {stock ? (
+                              <button
+                                type="button"
+                                className="text-xs text-navy-900 hover:underline disabled:opacity-40"
+                                disabled={!!busy}
+                                onClick={() => saveLimits(i)}
+                              >
+                                {limitBusy ? '...' : 'ذخیره حد'}
+                              </button>
+                            ) : null}
                             <span className="text-[10px] text-navy-800/45">
                               {edit.last === 'qty' ? 'بر اساس تعداد' : 'بر اساس مبلغ'}
                             </span>
@@ -1053,6 +1163,8 @@ export default function PortfolioDetailPage() {
                   >
                     {formatRial(pnlTotal)}
                   </td>
+                  <td className="py-3 pe-2" />
+                  <td className="py-3" />
                 </tr>
               </tfoot>
             </table>
@@ -1061,9 +1173,9 @@ export default function PortfolioDetailPage() {
             </p>
           </div>
 
-          <div className="space-y-3 border-t border-navy-900/10 pt-4">
-            <h3 className="text-sm font-semibold">چرایی هر نماد</h3>
-            <ul className="grid gap-3">
+          <details className="border-t border-navy-900/10 pt-4">
+            <summary className="cursor-pointer text-sm font-semibold text-navy-900">چرایی هر نماد</summary>
+            <ul className="mt-3 grid gap-3">
               {latest.items.map((i) => (
                 <li key={`why-${i.id}`} className="rounded-xl border border-navy-900/10 bg-white px-4 py-3">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -1080,7 +1192,7 @@ export default function PortfolioDetailPage() {
                 </li>
               ))}
             </ul>
-          </div>
+          </details>
 
           <form
             onSubmit={addSymbol}

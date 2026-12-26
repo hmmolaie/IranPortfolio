@@ -279,6 +279,10 @@ model UserProfile {
   /// LOW | MEDIUM | HIGH
   fxSensitivity           String?
   objectiveFa             String?
+  /// حد ضرر پیش‌فرض سهم‌ها، درصد پایین‌تر از میانگین خرید
+  stopLossPct             Float     @default(20)
+  /// حد سود پیش‌فرض سهم‌ها، درصد بالاتر از میانگین خرید
+  takeProfitPct           Float     @default(20)
   /// موبایل ایران نرمال‌شده مثل 09121234567
   mobilePhone             String?
   telegramChatId          String?
@@ -478,6 +482,10 @@ model SnapshotItem {
   unitPrice  Float?
   /// میانگین قیمت خرید (برای سود/زیان در طول زمان)
   avgBuyPrice Float?
+  /// حد ضرر همین نماد به درصد؛ خالی یعنی حد پیش‌فرض کاربر
+  stopLossPct Float?
+  /// حد سود همین نماد به درصد؛ خالی یعنی حد پیش‌فرض کاربر
+  takeProfitPct Float?
 
   snapshot   PortfolioSnapshot @relation(fields: [snapshotId], references: [id], onDelete: Cascade)
   instrument Instrument?       @relation(fields: [instrumentId], references: [id])
@@ -798,6 +806,20 @@ model HoldingAlertLog {
 
   @@unique([userId, tradeDateKey])
   @@index([userId, createdAt])
+}
+
+/// پیام تلگرام حد سود یا حد ضرر؛ برای هر سهم در هر سبد و هر سمت فقط یک‌بار
+model LimitAlertLog {
+  id          String   @id @default(cuid())
+  userId      String
+  portfolioId String
+  symbol      String
+  /// PROFIT | LOSS
+  side        String
+  createdAt   DateTime @default(now())
+
+  @@unique([userId, portfolioId, symbol, side])
+  @@index([userId])
 }
 
 model TelegramDigestLog {

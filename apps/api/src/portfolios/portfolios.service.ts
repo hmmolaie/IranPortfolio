@@ -23,6 +23,7 @@ import {
 import { daysAgoDateKey } from '../news/tehran-date';
 import { foldFa, tokenizeMarketQuestion } from '../market/tehran-chat';
 import { depositInterestRial, effectiveCashRial, replayAverageBuys, unitAvgBuyPrice } from './buy-price';
+import { DEFAULT_LIMIT_PCT, effectiveLimitPct, limitApplies, limitSignal } from './limit-signal';
 import { visibleInstrumentsWhere, MarketService } from '../market/market.service';
 import {
   detectQueue,
@@ -295,7 +296,14 @@ export class PortfoliosService {
     });
     if (!p) throw new NotFoundException('سبد یافت نشد');
     if (!isAdmin && p.userId !== userId) throw new ForbiddenException();
-    return this.enrichPortfolioMarketFields(p);
+    const profile = await this.prisma.userProfile.findUnique({
+      where: { userId: p.userId },
+      select: { stopLossPct: true, takeProfitPct: true },
+    });
+    return this.enrichPortfolioMarketFields(p, {
+      stopLossPct: profile?.stopLossPct ?? DEFAULT_LIMIT_PCT,
+      takeProfitPct: profile?.takeProfitPct ?? DEFAULT_LIMIT_PCT,
+    });
   }
 
   /** آخرین قیمت بازار + میانگین خرید + سود/زیان برای نمایش جدول سبد */
@@ -314,10 +322,14 @@ export class PortfoliosService {
           avgBuyPrice?: number | null;
           assetType?: string;
           instrumentId?: string | null;
+          stopLossPct?: number | null;
+          takeProfitPct?: number | null;
         }>;
       }>;
     },
-  >(portfolio: T) {
+  >(portfolio: T, profileLimits?: { stopLossPct: number; takeProfitPct: number }) {
+    const profileStop = profileLimits?.stopLossPct ?? DEFAULT_LIMIT_PCT;
+    const profileTake = profileLimits?.takeProfitPct ?? DEFAULT_LIMIT_PCT;
     const fees = await this.tradeFees.read();
     const heldIds = [
       ...new Set(
@@ -449,6 +461,13 @@ export class PortfoliosService {
               ? 0
               : Math.round(holdingFeeRial(fees, item.assetType, costBasisRial, marketValueRial));
           const pnlRial = grossPnl == null ? 0 : Math.round(grossPnl - feeRial);
+          const applies = limitApplies(item.assetType, item.symbol);
+          const effectiveStopLossPct = applies ? effectiveLimitPct(item.stopLossPct, profileStop) : null;
+          const effectiveTakeProfitPct = applies ? effectiveLimitPct(item.takeProfitPct, profileTake) : null;
+          const signal =
+            applies && effectiveStopLossPct != null && effectiveTakeProfitPct != null
+              ? limitSignal(avgBuyPrice, lastPrice, effectiveStopLossPct, effectiveTakeProfitPct)
+              : null;
 
           return {
             ...item,
@@ -459,6 +478,9 @@ export class PortfoliosService {
             feeRial,
             pnlRial,
             amountRial: Number(item.amountRial) || 0,
+            effectiveStopLossPct,
+            effectiveTakeProfitPct,
+            limitSignal: signal,
           };
         }),
       })),
@@ -1635,6 +1657,8 @@ ${historyText}`,
         avgBuyPrice,
         reasonFa: i.reasonFa ?? prev?.reasonFa ?? 'ویرایش دستی کاربر',
         instrumentId: u?.id && !u.id.startsWith('synthetic-') ? u.id : undefined,
+        stopLossPct: prev?.stopLossPct ?? null,
+        takeProfitPct: prev?.takeProfitPct ?? null,
       };
     });
 
@@ -1705,6 +1729,8 @@ ${historyText}`,
         avgBuyPrice: priced.price,
         reasonFa: data.reasonFa ?? 'افزودن دستی توسط کاربر',
         instrumentId: priced.instrumentId,
+        stopLossPct: null,
+        takeProfitPct: null,
       },
     ];
 
@@ -1760,6 +1786,8 @@ ${historyText}`,
         avgBuyPrice,
         reasonFa: current.reasonFa,
         instrumentId: priced.instrumentId ?? current.instrumentId ?? undefined,
+        stopLossPct: current.stopLossPct ?? null,
+        takeProfitPct: current.takeProfitPct ?? null,
       };
     });
 
@@ -1773,6 +1801,41 @@ ${historyText}`,
       },
       noteFa: `ویرایش تعداد/مبلغ ${key}`,
     });
+  }
+
+  /** حد سود و حد ضرر همین نماد روی آخرین نسخه؛ خالی یعنی حد پیش‌فرض کاربر */
+  async setItemLimits(
+    userId: string,
+    portfolioId: string,
+    symbol: string,
+    data: { stopLossPct?: number | null; takeProfitPct?: number | null },
+  ) {
+    const { latest } = await this.requireOwnedLatestSnapshot(userId, portfolioId);
+    const key = symbol.trim();
+    const current = latest.items.find((i) => i.symbol === key);
+    if (!current) throw new NotFoundException('نماد در سبد یافت نشد');
+    if (!limitApplies(current.assetType, current.symbol)) {
+      throw new BadRequestException('حد سود و حد ضرر فقط برای سهم است');
+    }
+    const next = (value: number | null | undefined, label: string) => {
+      if (value === undefined) return undefined;
+      if (value === null) return null;
+      const n = Number(value);
+      if (!Number.isFinite(n) || n < 0.1 || n > 90) {
+        throw new BadRequestException(`${label} باید بین ۰٫۱ و ۹۰ درصد باشد`);
+      }
+      return n;
+    };
+    const stopLossPct = next(data.stopLossPct, 'حد ضرر');
+    const takeProfitPct = next(data.takeProfitPct, 'حد سود');
+    await this.prisma.snapshotItem.update({
+      where: { id: current.id },
+      data: {
+        ...(stopLossPct !== undefined ? { stopLossPct } : {}),
+        ...(takeProfitPct !== undefined ? { takeProfitPct } : {}),
+      },
+    });
+    return this.get(userId, portfolioId);
   }
 
   async removeItem(userId: string, portfolioId: string, symbol: string) {
@@ -1802,6 +1865,8 @@ ${historyText}`,
     avgBuyPrice?: number | null;
     reasonFa: string;
     instrumentId?: string | null;
+    stopLossPct?: number | null;
+    takeProfitPct?: number | null;
   }) {
     const unitPrice = item.unitPrice ?? 0;
     return {
@@ -1819,6 +1884,8 @@ ${historyText}`,
         }) ?? unitPrice,
       reasonFa: item.reasonFa,
       instrumentId: item.instrumentId ?? undefined,
+      stopLossPct: item.stopLossPct ?? null,
+      takeProfitPct: item.takeProfitPct ?? null,
     };
   }
 
@@ -1949,6 +2016,8 @@ ${historyText}`,
       avgBuyPrice: number;
       reasonFa: string;
       instrumentId?: string;
+      stopLossPct?: number | null;
+      takeProfitPct?: number | null;
     }>,
     event: { type: PortfolioEventType; payload: object; noteFa: string },
   ) {
@@ -1962,6 +2031,8 @@ ${historyText}`,
       unitPrice: r.unitPrice,
       avgBuyPrice: r.avgBuyPrice,
       reasonFa: r.reasonFa,
+      stopLossPct: r.stopLossPct ?? null,
+      takeProfitPct: r.takeProfitPct ?? null,
       ...(r.instrumentId ? { instrumentId: r.instrumentId } : {}),
     }));
 
@@ -2489,6 +2560,8 @@ summaryFa و نقاط قوت و ضعف گزارش وضعیت سبد هستند �
       avgBuyPrice,
       reasonFa,
       instrumentId: priced.instrumentId ?? current?.instrumentId ?? undefined,
+      stopLossPct: current?.stopLossPct ?? null,
+      takeProfitPct: current?.takeProfitPct ?? null,
     };
 
     const rows = current
@@ -2592,20 +2665,32 @@ summaryFa و نقاط قوت و ضعف گزارش وضعیت سبد هستند �
     T extends { symbol: string; assetType: AssetType; quantity: number; unitPrice: number; avgBuyPrice: number },
   >(
     rows: T[],
-    previous: Array<{ symbol: string; assetType?: string; quantity: number; avgBuyPrice?: number | null; unitPrice?: number | null }>,
-  ): T[] {
+    previous: Array<{
+      symbol: string;
+      assetType?: string;
+      quantity: number;
+      avgBuyPrice?: number | null;
+      unitPrice?: number | null;
+      stopLossPct?: number | null;
+      takeProfitPct?: number | null;
+    }>,
+  ): Array<T & { stopLossPct: number | null; takeProfitPct: number | null }> {
     return rows.map((row) => {
       const prev = previous.find(
         (item) => item.symbol.trim() === row.symbol.trim() && (!item.assetType || item.assetType === row.assetType),
       );
+      const limits = {
+        stopLossPct: prev?.stopLossPct ?? null,
+        takeProfitPct: prev?.takeProfitPct ?? null,
+      };
       const prevQty = Number(prev?.quantity) || 0;
       const prevAvg = prev?.avgBuyPrice && prev.avgBuyPrice > 0 ? prev.avgBuyPrice : prev?.unitPrice;
-      if (!prev || !(prevQty > 0) || !(prevAvg && prevAvg > 0)) return { ...row, avgBuyPrice: row.unitPrice };
+      if (!prev || !(prevQty > 0) || !(prevAvg && prevAvg > 0)) return { ...row, avgBuyPrice: row.unitPrice, ...limits };
       if (row.quantity > prevQty + 1e-9) {
         const added = row.quantity - prevQty;
-        return { ...row, avgBuyPrice: (prevQty * prevAvg + added * row.unitPrice) / row.quantity };
+        return { ...row, avgBuyPrice: (prevQty * prevAvg + added * row.unitPrice) / row.quantity, ...limits };
       }
-      return { ...row, avgBuyPrice: prevAvg };
+      return { ...row, avgBuyPrice: prevAvg, ...limits };
     });
   }
 

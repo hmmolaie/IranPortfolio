@@ -511,6 +511,8 @@ export class UsersService {
       inflationSensitivity?: string | null;
       fxSensitivity?: string | null;
       objectiveFa?: string | null;
+      stopLossPct?: number;
+      takeProfitPct?: number;
     },
   ) {
     const { name, mobilePhone, ...profile } = data;

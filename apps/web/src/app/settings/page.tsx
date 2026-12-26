@@ -161,6 +161,8 @@ export default function SettingsPage() {
     inflationSensitivity: '',
     fxSensitivity: '',
     objectiveFa: '',
+    stopLossPct: '20',
+    takeProfitPct: '20',
   });
   const [provider, setProvider] = useState<ProviderId>('openrouter');
   const [llm, setLlm] = useState({
@@ -543,6 +545,8 @@ export default function SettingsPage() {
         inflationSensitivity?: string | null;
         fxSensitivity?: string | null;
         objectiveFa?: string | null;
+        stopLossPct?: number | null;
+        takeProfitPct?: number | null;
       };
     }>('/users/me').then((u) => {
       const admin = u.role === 'ADMIN';
@@ -561,6 +565,8 @@ export default function SettingsPage() {
         inflationSensitivity: u.profile?.inflationSensitivity ?? '',
         fxSensitivity: u.profile?.fxSensitivity ?? '',
         objectiveFa: u.profile?.objectiveFa ?? '',
+        stopLossPct: String(u.profile?.stopLossPct ?? 20),
+        takeProfitPct: String(u.profile?.takeProfitPct ?? 20),
       });
       loadTelegramMe().catch(() => undefined);
       if (admin) {
@@ -859,6 +865,8 @@ export default function SettingsPage() {
           inflationSensitivity: profile.inflationSensitivity || null,
           fxSensitivity: profile.fxSensitivity || null,
           objectiveFa: profile.objectiveFa || null,
+          stopLossPct: Number(profile.stopLossPct) >= 0.1 ? Number(profile.stopLossPct) : 20,
+          takeProfitPct: Number(profile.takeProfitPct) >= 0.1 ? Number(profile.takeProfitPct) : 20,
         }),
       });
       toast.success('پروفایل ذخیره شد.');
@@ -1270,6 +1278,28 @@ export default function SettingsPage() {
                 value={profile.maxDrawdownPct}
                 onChange={(e) => setProfile({ ...profile, maxDrawdownPct: e.target.value.replace(/[^\d]/g, '') })}
               />
+            </div>
+            <div>
+              <label className="label">حد ضرر پیش‌فرض سهم‌ها (درصد)</label>
+              <input
+                className="input"
+                dir="ltr"
+                inputMode="decimal"
+                value={profile.stopLossPct}
+                onChange={(e) => setProfile({ ...profile, stopLossPct: e.target.value.replace(/[^\d.]/g, '') })}
+              />
+              <p className="mt-1 text-xs text-navy-800/55">اگر برای سهم عددی نگذاشته باشید همین درصد از میانگین خرید پایین‌تر حد ضرر است. پیش‌فرض ۲۰.</p>
+            </div>
+            <div>
+              <label className="label">حد سود پیش‌فرض سهم‌ها (درصد)</label>
+              <input
+                className="input"
+                dir="ltr"
+                inputMode="decimal"
+                value={profile.takeProfitPct}
+                onChange={(e) => setProfile({ ...profile, takeProfitPct: e.target.value.replace(/[^\d.]/g, '') })}
+              />
+              <p className="mt-1 text-xs text-navy-800/55">اگر برای سهم عددی نگذاشته باشید همین درصد از میانگین خرید بالاتر حد سود است. پیش‌فرض ۲۰.</p>
             </div>
             <div>
               <label className="label">حساسیت به تورم</label>
